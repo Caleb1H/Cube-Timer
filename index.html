@@ -10,7 +10,6 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Cube Timer">
 <link rel="apple-touch-icon" href="./icons/icon-192.png">
-
 <style>
 :root{
   --bg:#f2f3fa;--panel:#ffffff;--line:#d9dcee;--text:#1a1f3d;--mute:#6a7199;
@@ -67,7 +66,7 @@ button:focus-visible{outline:3px solid var(--blue);outline-offset:-3px}
 h2{margin:0 0 8px;font-size:18px}
 .timer{font:600 84px/1 var(--digits);text-align:center;font-variant-numeric:tabular-nums;margin:10px 0}
 .row{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
-.btn{background:var(--blue);color:var(--on,#fff);border:0;border-radius:8px;padding:9px 13px;font:600 14px var(--ui);cursor:pointer}
+.btn{background:var(--blue);color:var(--on,#fff);border:1px solid transparent;border-radius:8px;padding:9px 13px;font:600 14px var(--ui);cursor:pointer}
 .btn.alt{background:transparent;color:var(--text);border:1px solid var(--line)}
 .btn.danger{background:var(--bad)}
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
@@ -132,6 +131,24 @@ input:focus-visible,select:focus-visible{outline:3px solid var(--blue)}
 .bigtime{font:600 64px/1 var(--digits);font-variant-numeric:tabular-nums;margin:12px 0 4px}
 textarea{width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text);font:13px/1.4 ui-monospace,Menlo,monospace}
 .stage{touch-action:none;user-select:none;-webkit-user-select:none;cursor:pointer}
+#side{position:fixed;inset:0;z-index:5;background:var(--bg);overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#side[hidden]{display:none}
+#rot{position:absolute;display:flex;gap:10px;padding:10px;box-sizing:border-box}
+.pad{flex:0 0 auto;border-radius:22px;border:2px solid var(--line);background:var(--panel);color:var(--mute);display:flex;align-items:center;justify-content:center;text-align:center;padding:0 8px;font:600 18px var(--ui);touch-action:none}
+.pad.down{background:var(--blue);border-color:var(--blue);color:var(--on,#fff)}
+.pad.down.armed,.pad.armed{background:var(--good);border-color:var(--good);color:var(--on,#fff)}
+.sidec{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;justify-content:space-between;position:relative}
+.sidetop{display:flex;gap:6px;flex-wrap:wrap}
+.sidec .timer{margin:0}
+.sidec .btn{padding:6px 10px;font-size:14px}
+.sidec .scr{font-size:16px;line-height:1.35}
+.sidec .net{flex:0 0 150px}
+.sidec .net svg{max-width:150px;max-height:100px}
+.pensrow{display:flex;gap:6px;flex-wrap:wrap}
+.pensrow .btn{padding:4px 8px;font-size:13px}
+.sidec .avgs{margin-left:0}
+.sidec .avgs td,.sidec .avgs th{padding:1px 6px;font-size:12px}
+.sidec .badge{font-size:10px}
 .timer.armed{color:var(--good)}
 .timer.warn{color:var(--bad)}
 .btn:disabled{opacity:.45;cursor:default}
@@ -142,6 +159,7 @@ textarea{width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;
 <div id="tour"></div>
 <nav class="tabbar" id="tabs" role="tablist"></nav>
 <div id="overlay" class="overlay" hidden></div>
+<div id="side" hidden></div>
 
 <script>
 /* ===== 1. STATS: pure logic, no DOM, safe to reuse in a mobile port ===== */
@@ -196,14 +214,33 @@ const Stats = {
 /* ===== 2. STORE: one swappable storage backend (replace for a mobile app) ===== */
 const Store = {
   KEY: 'cubetimer:v1',
+  BK: 'cubetimer:v1:backup',        // the version saved just before the current one
+  BAD: 'cubetimer:v1:unreadable',   // saved data that could not be read, kept aside instead of being overwritten
+  readOk(raw){ try { const d = JSON.parse(raw); return d && typeof d === 'object' && Array.isArray(d.categories) && Array.isArray(d.solves) ? d : null; } catch (e) { return null; } },
   fresh(){ return { categories: [], solves: [], settings: { theme: 'auto', tutorialSeen: false, activeCat: null } }; },
   load(){
     try { localStorage.setItem(this.KEY + ':test', '1'); localStorage.removeItem(this.KEY + ':test'); this.canSave = true; } catch (e) { this.canSave = false; }   // some browsers refuse to save for a file opened from disk
-    try { const raw = localStorage.getItem(this.KEY); this.data = raw ? JSON.parse(raw) : this.fresh(); }
-    catch (e) { this.data = this.fresh(); }
+    const get = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+    this.recovered = ''; this.saveFailed = false; this.last = '';
+    const raw = get(this.KEY), bk = get(this.BK);
+    let d = raw ? this.readOk(raw) : null;
+    if (d) this.last = raw;
+    else {
+      if (raw){ try { localStorage.setItem(this.BAD, raw); } catch (e) { /* no room: nothing more to do */ } }   // keep the unreadable text, never overwrite it silently
+      d = bk ? this.readOk(bk) : null;
+      if (d){ this.last = bk; this.recovered = 'backup'; } else if (raw) this.recovered = 'none';
+    }
+    this.data = d || this.fresh();
+    if (!this.data.settings || typeof this.data.settings !== 'object') this.data.settings = this.fresh().settings;
     return this.data;
   },
-  save(){ try { localStorage.setItem(this.KEY, JSON.stringify(this.data)); } catch (e) { /* storage blocked: stays in memory */ } },
+  save(){   // the old version becomes the backup, then the new one is written; a failure is remembered so the app can say so
+    const text = JSON.stringify(this.data);
+    try {
+      if (this.last && this.last !== text){ try { localStorage.setItem(this.BK, this.last); } catch (e) { try { localStorage.removeItem(this.BK); } catch (e2) { /* ignore */ } } }   // no room for a backup: the new save matters more
+      localStorage.setItem(this.KEY, text); this.last = text; this.saveFailed = false;
+    } catch (e) { this.saveFailed = true; }   // storage blocked or full: the data stays in memory only
+  },
   uid(){ return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); },
   addCategory(c){ const cat = { id: this.uid(), createdAt: Date.now(), ...c }; this.data.categories.push(cat); this.data.settings.activeCat = cat.id; this.save(); return cat; },
   updateCategory(id, patch){ const c = this.data.categories.find(c => c.id === id); if (c){ Object.assign(c, patch); this.save(); } },
@@ -215,7 +252,11 @@ const Store = {
   },
   addSolve(s){ const solve = { id: this.uid(), ts: Date.now(), pen: 0, dnf: false, scramble: '', inspection: 0, ...s }; this.data.solves.push(solve); this.save(); return solve; },
   solvesFor(catId){ return this.data.solves.filter(s => s.catId === catId).sort((a, b) => a.ts - b.ts); },
-  reset(){ this.data = this.fresh(); this.save(); }
+  reset(){   // Clear all data really clears: the backup and any kept-aside copy go too
+    this.data = this.fresh(); this.last = '';
+    try { localStorage.removeItem(this.BK); localStorage.removeItem(this.BAD); } catch (e) { /* ignore */ }
+    this.recovered = ''; this.save();
+  }
 };
 
 /* ===== 2b. SCRAMBLERS: a registry of generators, each returns a string =====
@@ -504,8 +545,18 @@ const Diagram = (() => {
     }).join(''), [0, 1, 2, 3].map(f => `<polygon points="${Object.values(FV[f]).map(p => p.map(n => n.toFixed(1)).join(',')).join(' ')}"/>`).join(''), 2.2);
   };
   const cubeSize = id => /^(\d)\1\1/.test(id) ? +id[0] : id.startsWith('101010') ? 10 : 0;
+  const SFI = [0, 3, 2, 5, 1, 4];   // Diagram face order U D F B R L -> solver face order U R F D L B
+  function facelets(n, text){      // one letter per sticker (the face it belongs to), face by face, row by row, as seen on the net
+    const out = new Array(6 * n * n), LET = 'UDFBRL';
+    for (const x of cube(n, text)){
+      const f = faceId(x.n), [u, v] = UV(f, x.c);
+      out[SFI[f] * n * n + ((n - 1 - v) / 2) * n + (u + n - 1) / 2] = LET[x.f];
+    }
+    return out.join('');
+  }
   let memo = { k: '', v: '' };
   return {
+    facelets,
     _sim: { cube, skewb, pyra, faceId, pyFace: n => PN.findIndex(q => near(q, n)), PV, PN },
     svg(id, text){            // '' when there is nothing to draw (no scramble, or a puzzle without a diagram yet)
       if (!text) return '';
@@ -516,92 +567,548 @@ const Diagram = (() => {
   };
 })();
 
-/* ===== 3. SELF-TESTS for the logic above ===== */
-function runSelfTests(){
-  const T = (t, pen = 0, dnf = false) => ({ time: t, pen, dnf });
-  const e = a => a.map(Stats.eff);
-  const tests = [
-    ['format 12.345', Stats.fmt(12345) === '12.345'],
-    ['format 1:05.432', Stats.fmt(65432) === '1:05.432'],
-    ['format DNF', Stats.fmt(Infinity) === 'DNF'],
-    ['+2 penalty adds 2s', Stats.eff(T(10000, 2)) === 14000],
-    ['DNF ignores penalty', Stats.eff(T(10000, 2, true)) === Infinity],
-    ['Mo3 plain mean', Stats.avgOf(e([T(9000), T(10000), T(11000)])) === 10000],
-    ['Mo3 with DNF is DNF', Stats.avgOf(e([T(9000), T(10000, 0, true), T(11000)])) === Infinity],
-    ['Avg5 drops best and worst', Stats.avgOf(e([T(1000), T(10000), T(11000), T(12000), T(99000)])) === 11000],
-    ['Avg5 one DNF is fine', Stats.avgOf(e([T(10000), T(10000), T(10000), T(10000), T(1, 0, true)])) === 10000],
-    ['Avg5 two DNFs is DNF', Stats.avgOf(e([T(10000), T(10000), T(10000, 0, true), T(10000), T(1, 0, true)])) === Infinity],
-    ['Avg12 trims 1 each', Stats.avgOf(e(Array.from({ length: 12 }, (_, i) => T(1000 * (i + 1))))) === 6500],
-    ['Avg50 trims 3 each, 3 DNFs ok', Stats.avgOf(e([...Array.from({ length: 47 }, () => T(10000)), T(1, 0, true), T(1, 0, true), T(1, 0, true)])) === 10000],
-    ['Avg50 four DNFs is DNF', Stats.avgOf(e([...Array.from({ length: 46 }, () => T(10000)), ...Array.from({ length: 4 }, () => T(1, 0, true))])) === Infinity],
-    ['current needs enough solves', Stats.current([T(1), T(2)], 3) === null],
-    ['best finds lowest window', Stats.best([T(9000), T(9000), T(9000), T(20000)], 3) === 9000],
-    ['3x3 has 20 moves, no face repeated in a row', Array.from({ length: 100 }, () => Scrambler.generate('333').split(' '))
-      .every(m => m.length === 20 && m.every((x, j) => !j || x[0] !== m[j - 1][0]))],
-    ['2x2 uses only U, R, F', Array.from({ length: 50 }, () => Scrambler.generate('222').split(' '))
-      .every(m => m.length >= 4 && m.length <= 11 && m.every(x => 'URF'.includes(x[0])))],
-    ['4x4 to 7x7 have 40/60/80/100 moves', [[4, 40], [5, 60], [6, 80], [7, 100]]
-      .every(([n, len]) => Scrambler.generate(n + '' + n + n).split(' ').length === len)],
-    ['Every scrambler returns text', Scrambler.all().every(s => s.id === 'none' || s.gen().length > 0)],
-    ['Square-1 gives 11 turns', Array.from({ length: 100 }, () => Scrambler.generate('sq1'))
-      .every(s => /^(\(-?\d+,-?\d+\) \/ ){10}\(-?\d+,-?\d+\)$/.test(s))],
-    ['Megaminx gives 7 lines', Scrambler.generate('mega').split('\n').length === 7],
-    ['Long scrambles hidden, short ones shown', Array.from({ length: 50 }, () => !Scrambler.isLong(Scrambler.generate('333')) &&
-      !Scrambler.isLong(Scrambler.generate('444')) && Scrambler.isLong(Scrambler.generate('555'))).every(Boolean)],
-    ['250 older solves stay loose', (() => { const n = new Date(); n.setHours(12, 0, 0, 0);
-      return buildTree(Array.from({ length: 250 }, (_, i) => ({ id: i, ts: n - 86400000 * 1.5 - i }))).every(x => x.type === 'solve'); })()],
-    ['251+ older solves group by day, today stays loose', (() => { const n = new Date(); n.setHours(12, 0, 0, 0);
-      const older = Array.from({ length: 300 }, (_, i) => ({ id: i, ts: n - 86400000 * (1 + i % 3) - i }));
-      const tree = buildTree([{ id: 'a', ts: Date.now() }, { id: 'b', ts: Date.now() }, ...older]);
-      return tree.filter(x => x.type === 'solve').length === 2 && tree.filter(x => x.type === 'day').length === 3; })()],
-    ['251+ day folders group into months', (() => { const n = new Date(); n.setHours(12, 0, 0, 0);
-      const tree = buildTree(Array.from({ length: 300 }, (_, i) => ({ id: i, ts: n - 86400000 * (i + 1) })));
-      return tree.every(x => x.type === 'month') && tree.reduce((a, m) => a + m.kids.length, 0) === 300; })()],
-    ['Rolling averages match the direct calculation', (() => {
-      const e = Array.from({ length: 220 }, () => Math.random() < 0.06 ? Infinity : 8000 + Math.floor(Math.random() * 9000));
-      return [3, 5, 12, 50, 100].every(n => { const r = Stats.series(e, n);
-        return e.every((_, i) => { if (i < n - 1) return r[i] === null; const w = Stats.avgOf(e.slice(i - n + 1, i + 1)); return r[i] === w || Math.abs(r[i] - w) < 1e-6; }); }); })()],
-    ['Record line is the best single so far', (() => {
-      const mk = (t, dnf = false) => ({ catId: 'rec', time: t, pen: 0, dnf, ts: t });
-      return graphData([mk(5000), mk(6000), mk(3000, true), mk(4000)]).record.join() === '5000,5000,5000,4000'; })()],
-    ['Record dots sit on the solves that set a record', (() => {
-      const mk = (t, dnf = false) => ({ catId: 'rec2', time: t, pen: 0, dnf, ts: t });
-      return graphData([mk(5000), mk(6000), mk(3000, true), mk(4000), mk(4500), mk(3900)]).recIdx.join() === '0,3,5'; })()],
-    ['Big-cube scrambles never repeat a slice or turn a whole axis', (() => {
-      const AX = { U: 0, D: 0, L: 1, R: 1, F: 2, B: 2 }, OPP = { U: 'D', D: 'U', L: 'R', R: 'L', F: 'B', B: 'F' };
-      const ok = (moves, n) => {
-        let axis = -1, seen = new Set(), dep = {};
-        for (const t of moves){
-          const m = /^(\d?)([UDLRFB])(w?)/.exec(t), f = m[2], d = m[1] ? +m[1] : m[3] ? 2 : 1;
-          if (AX[f] === axis){ if (seen.has(f + d) || d + (dep[OPP[f]] || 0) >= n) return false; } else { axis = AX[f]; seen = new Set(); dep = {}; }
-          seen.add(f + d); dep[f] = Math.max(dep[f] || 0, d);
+/* ===== 2d. SOLVER (pure logic): reading a cube from its stickers and checking that it can exist =====
+   A cube is a string of letters, one per sticker, face by face in the order U R F D L B, each face read row by row as seen on the net.
+   The letter is the colour: U white, R red, F green, D yellow, L orange, B blue. '.' means not painted yet. */
+const Solver = (() => {
+  const FACES = 'URFDLB', NAMES = { U: 'white', R: 'red', F: 'green', D: 'yellow', L: 'orange', B: 'blue' }, OPP = { U: 'D', D: 'U', R: 'L', L: 'R', F: 'B', B: 'F' };
+  // where each corner's three stickers (and each edge's two) sit in a 54-sticker cube, and which colours the piece has when solved
+  const CF = [[8, 9, 20], [6, 18, 38], [0, 36, 47], [2, 45, 11], [29, 26, 15], [27, 44, 24], [33, 53, 42], [35, 17, 51]];
+  const CC = [['U', 'R', 'F'], ['U', 'F', 'L'], ['U', 'L', 'B'], ['U', 'B', 'R'], ['D', 'F', 'R'], ['D', 'L', 'F'], ['D', 'B', 'L'], ['D', 'R', 'B']];
+  const EF = [[5, 10], [7, 19], [3, 37], [1, 46], [32, 16], [28, 25], [30, 43], [34, 52], [23, 12], [21, 41], [50, 39], [48, 14]];
+  const EC = [['U', 'R'], ['U', 'F'], ['U', 'L'], ['U', 'B'], ['D', 'R'], ['D', 'F'], ['D', 'L'], ['D', 'B'], ['F', 'R'], ['F', 'L'], ['B', 'L'], ['B', 'R']];
+  const solved = n => FACES.split('').map(f => f.repeat(n * n)).join('');
+  const blank = n => { const a = new Array(6 * n * n).fill('.'); if (n === 3) FACES.split('').forEach((f, i) => { a[i * 9 + 4] = f; }); return a.join(''); };   // a 3x3 knows its centers
+  function corners(f){
+    const cp = [], co = [];
+    for (let i = 0; i < 8; i++){
+      let o = 0; while (o < 3 && f[CF[i][o]] !== 'U' && f[CF[i][o]] !== 'D') o++;
+      if (o === 3) return null;
+      const a = f[CF[i][o]], b = f[CF[i][(o + 1) % 3]], c = f[CF[i][(o + 2) % 3]];
+      const j = CC.findIndex(q => q[0] === a && q[1] === b && q[2] === c);
+      if (j < 0) return null;
+      cp.push(j); co.push(o);
+    }
+    return { cp, co };
+  }
+  function edges(f){
+    const ep = [], eo = [];
+    for (let i = 0; i < 12; i++){
+      const a = f[EF[i][0]], b = f[EF[i][1]]; let j = EC.findIndex(q => q[0] === a && q[1] === b), o = 0;
+      if (j < 0){ j = EC.findIndex(q => q[0] === b && q[1] === a); o = 1; }
+      if (j < 0) return null;
+      ep.push(j); eo.push(o);
+    }
+    return { ep, eo };
+  }
+  const distinct = a => new Set(a).size === a.length;
+  const parity = p => { let s = 0; for (let i = 0; i < p.length; i++) for (let j = i + 1; j < p.length; j++) if (p[i] > p[j]) s ^= 1; return s; };
+  const sum = a => a.reduce((x, y) => x + y, 0);
+  // a 2x2 has no centers, so it can be held any way up: the colours are renamed so the back-left-bottom corner is the "home" corner
+  function canon2(f){
+    const a = f[14], b = f[23], c = f[18], m = {};      // down sticker, back sticker, left sticker of the back-left-bottom corner
+    m[a] = 'D'; m[b] = 'B'; m[c] = 'L'; m[OPP[a]] = 'U'; m[OPP[b]] = 'F'; m[OPP[c]] = 'R';
+    if (Object.keys(m).length !== 6) return null;      // two of those stickers are the same colour, or opposite colours
+    return f.split('').map(x => m[x]).join('');
+  }
+  function to54(f){       // spread the 24 stickers of a 2x2 onto the corner places of a 54-sticker cube
+    const g = new Array(54).fill('X');
+    for (let fi = 0; fi < 6; fi++) for (let k = 0; k < 4; k++) g[fi * 9 + (k >> 1) * 6 + (k & 1) * 2] = f[fi * 4 + k];
+    return g;
+  }
+  function check(n, f){
+    const left = f.split('').filter(x => x === '.').length;
+    if (left) return { ok: false, kind: 'empty', msg: left + (left === 1 ? ' sticker is' : ' stickers are') + ' still empty.' };
+    for (const L of FACES){
+      const k = f.split('').filter(x => x === L).length;
+      if (k !== n * n) return { ok: false, msg: `There ${k === 1 ? 'is' : 'are'} ${k} ${NAMES[L]} ${k === 1 ? 'sticker' : 'stickers'}, but a real cube has exactly ${n * n}.` };
+    }
+    let g = f;
+    if (n === 2){ g = canon2(f); if (!g) return { ok: false, msg: 'The three colours around the back-left-bottom corner cannot meet at one corner of a real cube.' }; }
+    const A = n === 3 ? g.split('') : to54(g), co = corners(A), bad = 'Some corner or edge has a colour combination that does not exist on a real cube, or the same piece shows up twice. Check the stickers.';
+    if (!co || !distinct(co.cp)) return { ok: false, msg: bad };
+    if (sum(co.co) % 3) return { ok: false, msg: 'One corner looks twisted on its own. That cannot happen on a real cube, so check the stickers around the corners.' };
+    if (n === 2) return { ok: true, state: { cp: co.cp, co: co.co }, canon: g };
+    const ed = edges(A);
+    if (!ed || !distinct(ed.ep)) return { ok: false, msg: bad };
+    if (sum(ed.eo) % 2) return { ok: false, msg: 'One edge looks flipped on its own. That cannot happen on a real cube, so check the edge stickers.' };
+    if (parity(co.cp) !== parity(ed.ep)) return { ok: false, msg: 'Two pieces look swapped, which cannot happen on a real cube. Check for two stickers or two pieces that are in the wrong place.' };
+    return { ok: true, state: { cp: co.cp, co: co.co, ep: ed.ep, eo: ed.eo }, canon: g };
+  }
+  // ---- 2x2: the shortest solution, using turns of U, R and F only (the back-left-bottom corner never moves) ----
+  // A table of exact distances to solved is built the first time it is needed (3,674,160 states); a solution is found by always stepping to a state one move closer.
+  const MCP = [[3, 0, 1, 2, 4, 5, 6, 7], [4, 1, 2, 0, 7, 5, 6, 3], [1, 5, 2, 3, 0, 4, 6, 7]], MCO = [[0, 0, 0, 0, 0, 0, 0, 0], [2, 0, 0, 1, 1, 0, 0, 2], [1, 2, 0, 0, 2, 1, 0, 0]];
+  const turn = (s, m) => ({ cp: MCP[m].map(i => s.cp[i]), co: MCP[m].map((i, k) => (s.co[i] + MCO[m][k]) % 3) });
+  const SLOT = [0, 1, 2, 3, 4, 5, 7], valOf = p => p === 7 ? 6 : p;      // the seven places that can change; place 6 is the home corner
+  const rankP = a => { let r = 0; for (let i = 0; i < 7; i++){ let c = 0; for (let j = i + 1; j < 7; j++) if (a[j] < a[i]) c++; r = r * (7 - i) + c; } return r; };
+  const unrankP = r => { const c = []; for (let i = 6; i >= 0; i--){ c[i] = r % (7 - i); r = Math.floor(r / (7 - i)); } const av = [0, 1, 2, 3, 4, 5, 6]; return c.map(x => av.splice(x, 1)[0]); };
+  const stateOf = (p, o) => {
+    const vals = unrankP(p), cp = [0, 0, 0, 0, 0, 0, 6, 0], co = [0, 0, 0, 0, 0, 0, 0, 0]; let t = o, sum = 0;
+    SLOT.forEach((pos, k) => { cp[pos] = SLOT[vals[k]]; });
+    for (let i = 0; i < 6; i++){ co[i] = t % 3; t = Math.floor(t / 3); sum += co[i]; }
+    co[7] = (3 - sum % 3) % 3;
+    return { cp, co };
+  };
+  const indexOf = s => { let o = 0; for (let i = 5; i >= 0; i--) o = o * 3 + s.co[i]; return rankP(SLOT.map(pos => valOf(s.cp[pos]))) * 729 + o; };
+  let T2 = null;
+  function build2(){
+    const PM = [], OM = [];
+    for (let m = 0; m < 3; m++){
+      const pt = new Int16Array(5040), ot = new Int16Array(729);
+      for (let p = 0; p < 5040; p++) pt[p] = (indexOf(turn(stateOf(p, 0), m)) / 729) | 0;
+      for (let o = 0; o < 729; o++) ot[o] = indexOf(turn(stateOf(0, o), m)) % 729;
+      PM[m * 3] = pt; OM[m * 3] = ot;                                                   // a quarter turn, then twice, then three times (= back the other way)
+      PM[m * 3 + 1] = pt.map(x => pt[x]); OM[m * 3 + 1] = ot.map(x => ot[x]);
+      PM[m * 3 + 2] = pt.map(x => PM[m * 3 + 1][x]); OM[m * 3 + 2] = ot.map(x => OM[m * 3 + 1][x]);
+    }
+    const dist = new Uint8Array(5040 * 729).fill(255), q = new Int32Array(5040 * 729);
+    let head = 0, tail = 1; dist[0] = 0;
+    while (head < tail){
+      const st = q[head++], p = (st / 729) | 0, o = st - p * 729, d = dist[st] + 1;
+      for (let mv = 0; mv < 9; mv++){ const nx = PM[mv][p] * 729 + OM[mv][o]; if (dist[nx] === 255){ dist[nx] = d; q[tail++] = nx; } }
+    }
+    return { PM, OM, dist, count: tail };
+  }
+  function solve2(s){        // s: { cp, co } from check(), with the home corner in place; returns a list like ['R', "U'", 'F2'], or null
+    if (!T2) T2 = build2();
+    let cur = indexOf(s); if (T2.dist[cur] === 255) return null;
+    const out = [];
+    while (T2.dist[cur] > 0){
+      for (let mv = 0; mv < 9; mv++){
+        const nx = T2.PM[mv][(cur / 729) | 0] * 729 + T2.OM[mv][cur % 729];
+        if (T2.dist[nx] === T2.dist[cur] - 1){ out.push('URF'[(mv / 3) | 0] + ['', '2', "'"][mv % 3]); cur = nx; break; }
+      }
+    }
+    return out;
+  }
+  // ---- 3x3: a short solution with the two-phase method (a published idea, written here from scratch) ----
+  // Phase 1 gets every edge flipped right, every corner twisted right and the four middle-layer edges into the middle layer, using any turns.
+  // Phase 2 then finishes using only U, D and half turns of R, L, F, B. Tables of exact distances for small parts of the cube keep both searches fast.
+  const CNK = []; for (let n = 0; n <= 12; n++){ CNK[n] = []; for (let k = 0; k <= 12; k++) CNK[n][k] = k === 0 ? 1 : n === 0 ? 0 : CNK[n - 1][k - 1] + CNK[n - 1][k]; }
+  const rankPerm = a => { const n = a.length; let r = 0; for (let i = 0; i < n; i++){ let c = 0; for (let j = i + 1; j < n; j++) if (a[j] < a[i]) c++; r = r * (n - i) + c; } return r; };
+  const unrankPerm = (n, r) => { const c = []; for (let i = n - 1; i >= 0; i--){ c[i] = r % (n - i); r = Math.floor(r / (n - i)); } const av = []; for (let i = 0; i < n; i++) av.push(i); return c.map(x => av.splice(x, 1)[0]); };
+  const twistOf = co => { let t = 0; for (let i = 0; i < 7; i++) t = t * 3 + co[i]; return t; };
+  const flipOf = eo => { let f = 0; for (let i = 0; i < 11; i++) f = f * 2 + eo[i]; return f; };
+  const sliceOf = ep => { let a = 0, x = 0; for (let j = 11; j >= 0; j--) if (ep[j] >= 8){ a += CNK[11 - j][x + 1]; x++; } return a; };   // which 4 of the 12 places hold the middle-layer edges
+  const twistDecode = t => { const co = new Array(8); let s = 0; for (let i = 6; i >= 0; i--){ co[i] = t % 3; t = (t - co[i]) / 3; s += co[i]; } co[7] = (3 - s % 3) % 3; return co; };
+  const flipDecode = f => { const eo = new Array(12); let s = 0; for (let i = 10; i >= 0; i--){ eo[i] = f & 1; f >>= 1; s += eo[i]; } eo[11] = s & 1; return eo; };
+  const SLP = []; for (let m = 0; m < 4096; m++){ const pos = []; for (let j = 0; j < 12; j++) if ((m >> j) & 1) pos.push(j); if (pos.length !== 4) continue; const ep = new Array(12).fill(0); pos.forEach(q => { ep[q] = 8; }); SLP[sliceOf(ep)] = pos; }
+  const sliceDecode = s => { const pos = SLP[s]; let a = 8, b = 0; return Array.from({ length: 12 }, (_, j) => pos.includes(j) ? a++ : b++); };
+  const mulC = (a, b) => ({ cp: b.cp.map(i => a.cp[i]), co: b.cp.map((i, k) => (a.co[i] + b.co[k]) % 3), ep: b.ep.map(i => a.ep[i]), eo: b.ep.map((i, k) => (a.eo[i] + b.eo[k]) % 2) });
+  const P2 = [0, 1, 2, 4, 7, 9, 10, 11, 13, 16], P2FACE = [0, 0, 0, 1, 2, 3, 3, 3, 4, 5];     // U U2 U' R2 F2 D D2 D' L2 B2
+  function prune(na, nb, ma, mb, nm){
+    const d = new Uint8Array(na * nb).fill(255), q = new Int32Array(na * nb); let h = 0, t = 1; d[0] = 0;
+    while (h < t){ const s = q[h++], a = (s / nb) | 0, b = s - a * nb, dd = d[s] + 1;
+      for (let m = 0; m < nm; m++){ const x = ma[m][a] * nb + mb[m][b]; if (d[x] === 255){ d[x] = dd; q[t++] = x; } } }
+    return d;
+  }
+  let CMc = null;
+  function getCM(){       // the 18 turns, read straight from the sticker model so they always agree with the pictures
+    if (CMc) return CMc;
+    const CM = [];
+    FACES.split('').forEach((f, i) => {
+      const f54 = Diagram.facelets(3, f), c = corners(f54), e = edges(f54), one = { cp: c.cp, co: c.co, ep: e.ep, eo: e.eo };
+      const two = mulC(one, one); CM[i * 3] = one; CM[i * 3 + 1] = two; CM[i * 3 + 2] = mulC(two, one);
+    });
+    return (CMc = CM);
+  }
+  function build3(){
+    const CM = getCM();
+    const table = (n, dec, enc, app, mvs) => mvs.map(mv => { const t = new Uint16Array(n); for (let i = 0; i < n; i++) t[i] = enc(app(dec(i), CM[mv])); return t; });
+    const all = Array.from({ length: 18 }, (_, i) => i), ident = a => a;
+    const tw = table(2187, twistDecode, twistOf, (co, M) => co.map((_, i) => (co[M.cp[i]] + M.co[i]) % 3), all);
+    const fl = table(2048, flipDecode, flipOf, (eo, M) => eo.map((_, i) => (eo[M.ep[i]] + M.eo[i]) % 2), all);
+    const sl = table(495, sliceDecode, sliceOf, (ep, M) => ep.map((_, i) => ep[M.ep[i]]), all);
+    const pts = prune(2187, 495, tw, sl, 18), pfs = prune(2048, 495, fl, sl, 18);
+    const cm2 = table(40320, r => unrankPerm(8, r), rankPerm, (c, M) => c.map((_, i) => c[M.cp[i]]), P2);
+    const um2 = table(40320, r => unrankPerm(8, r).concat([8, 9, 10, 11]), e => rankPerm(e.slice(0, 8)), (ep, M) => ep.map((_, i) => ep[M.ep[i]]), P2);
+    const sm2 = table(24, r => [0, 1, 2, 3, 4, 5, 6, 7].concat(unrankPerm(4, r).map(v => v + 8)), e => rankPerm(e.slice(8).map(v => v - 8)), (ep, M) => ep.map((_, i) => ep[M.ep[i]]), P2);
+    const pc = prune(40320, 24, cm2, sm2, 10), pu = prune(40320, 24, um2, sm2, 10);
+    return { CM, tw, fl, sl, pts, pfs, cm2, um2, sm2, pc, pu };
+  }
+  let T3 = null;
+  // st: { cp, co, ep, eo } from check(). Finds a first solution, then keeps looking for shorter ones for up to maxMs. Returns a list of turns, or null.
+  function solve3(st, maxMs = 1500){
+    if (!T3) T3 = build3();
+    const T = T3, t0 = Date.now(), p1 = [], p2 = [];
+    let first = 0, best = null, maxTotal = 30, timeUp = false, nodes = 0;
+    function phase2(c, u, s, rem, lf){
+      if (Math.max(T.pc[c * 24 + s], T.pu[u * 24 + s]) > rem) return false;
+      if (rem === 0) return true;
+      for (let m = 0; m < 10; m++){
+        const f = P2FACE[m]; if (f === lf || (lf >= 3 && f === lf - 3)) continue;
+        p2.push(P2[m]); if (phase2(T.cm2[m][c], T.um2[m][u], T.sm2[m][s], rem - 1, f)) return true; p2.pop();
+      }
+      return false;
+    }
+    function leaf(){
+      let cp = st.cp, ep = st.ep;
+      for (const mv of p1){ const M = T.CM[mv], c0 = cp, e0 = ep; cp = M.cp.map(i => c0[i]); ep = M.ep.map(i => e0[i]); }
+      const lf = p1.length ? (p1[p1.length - 1] / 3) | 0 : -1;
+      for (let d2 = 0; d2 <= maxTotal - p1.length; d2++){
+        p2.length = 0;
+        if (phase2(rankPerm(cp), rankPerm(ep.slice(0, 8)), rankPerm(ep.slice(8).map(v => v - 8)), d2, lf)){
+          best = p1.concat(p2); maxTotal = best.length - 1; if (!first) first = Date.now(); return;
         }
-        return true;
-      };
-      return [3, 4, 5, 6, 7].every(n => Array.from({ length: 80 }, () => Scrambler.generate(n + '' + n + n).split(' ')).every(m => ok(m, n)));
-    })()],
-    ['Pyraminx scrambles: 6+ moves, tips last, and they replay to the right state', Array.from({ length: 30 }, () => Scrambler.generate('pyra')).every(sc => {
-      const t = sc.split(' '), r = Scrambler._replay('pyra', sc), i = t.findIndex(x => /^[ulrb]/.test(x)), k = i < 0 ? t.length : i;
-      return t.every(x => /^[ULRBulrb]'?$/.test(x)) && t.slice(k).every(x => /^[ulrb]/.test(x)) && r.moves >= 6 && r.dist === r.moves;
-    })],
-    ['Skewb scrambles: 7+ moves of R U L B, and they replay to the right state', Array.from({ length: 30 }, () => Scrambler.generate('skewb')).every(sc => {
-      const t = sc.split(' '), r = Scrambler._replay('skewb', sc);
-      return t.every(x => /^[RULB]'?$/.test(x)) && r.moves >= 7 && r.dist === r.moves;
-    })],
-    ['Diagrams: cube turns go the right way and every puzzle undoes its own scramble', (() => {
-      const S = Diagram._sim, inv = t => t.split(' ').reverse().map(x => x.endsWith("'") ? x.slice(0, -1) : x.endsWith('2') ? x : x + "'").join(' ');
-      const on = (st, f, pick) => st.filter(x => S.faceId(x.n) === f && pick(x.c));
-      const r = S.cube(3, 'R'), u = S.cube(3, 'U');
-      const turns = on(r, 0, c => c[0] === 2).every(x => x.f === 2) && on(r, 2, c => c[0] === 2).every(x => x.f === 1) && on(u, 2, c => c[1] === 2).every(x => x.f === 4);   // R: green up, yellow front. U: red to the front top
-      const cubesBack = [2, 3, 4, 5, 6, 7].every(n => { const sc = Scrambler.generate(n + '' + n + n); return S.cube(n, sc + ' ' + inv(sc)).every(x => S.faceId(x.n) === x.f); });
-      const skewbBack = Array.from({ length: 20 }, () => Scrambler.generate('skewb')).every(sc => S.skewb(sc + ' ' + inv(sc)).every(x => S.faceId(x.n) === x.f));
-      const pyraBack = Array.from({ length: 20 }, () => Scrambler.generate('pyra')).every(sc => S.pyra(sc + ' ' + inv(sc)).every(x => S.pyFace(x.n) === x.f));
-      return turns && cubesBack && skewbBack && pyraBack;
-    })()],
-    ['Diagrams exist for cubes, Pyraminx, and Skewb, and are skipped for the rest', ['222', '333', '444', '333bf', 'skewb', 'pyra'].every(id => Diagram.svg(id, Scrambler.generate(id)).startsWith('<svg')) && ['mega', 'sq1', 'clock', 'none'].every(id => Diagram.svg(id, 'R U') === '')]
+      }
+    }
+    function phase1(tw, fl, sl, rem, lf){
+      if (timeUp) return;
+      if ((++nodes & 2047) === 0){ const t = Date.now(); if (first ? t - first > maxMs : t - t0 > 20000) timeUp = true; }
+      if (rem === 0){ if (!tw && !fl && !sl) leaf(); return; }
+      for (let f = 0; f < 6; f++){
+        if (f === lf || (lf >= 3 && f === lf - 3)) continue;
+        for (let k = 0; k < 3; k++){
+          const mv = f * 3 + k, nt = T.tw[mv][tw], nf = T.fl[mv][fl], ns = T.sl[mv][sl];
+          if (T.pts[nt * 495 + ns] > rem - 1 || T.pfs[nf * 495 + ns] > rem - 1) continue;
+          p1.push(mv); phase1(nt, nf, ns, rem - 1, f); p1.pop(); if (timeUp) return;
+        }
+      }
+    }
+    const tw0 = twistOf(st.co), fl0 = flipOf(st.eo), sl0 = sliceOf(st.ep);
+    for (let d1 = 0; d1 <= maxTotal && !timeUp; d1++) phase1(tw0, fl0, sl0, d1, -1);
+    return best ? best.map(mv => 'URFDLB'[(mv / 3) | 0] + ['', '2', "'"][mv % 3]) : null;
+  }
+  // ---- 3x3: the beginner method, layer by layer, in 14 steps ----
+  // Every step repeats one fixed routine. The whole cube is turned (x, y, z) so the routine is always done in the same place:
+  // corners at the front-right-bottom, middle-layer edges at the front-right, and so on.
+  const FLIP_PI = { U: 'D', D: 'U', R: 'L', L: 'R', F: 'F', B: 'B' }, FLIP_FACE = [3, 4, 2, 0, 1, 5];
+  function flipZ2(f){      // turn the whole cube over left to right: U and D swap, R and L swap, every face is turned half a turn in its own plane
+    const g = new Array(54);
+    for (let fi = 0; fi < 6; fi++) for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) g[FLIP_FACE[fi] * 9 + (2 - r) * 3 + (2 - c)] = FLIP_PI[f[fi * 9 + r * 3 + c]];
+    return g.join('');
+  }
+  const mvIdx = s => 'URFDLB'.indexOf(s[0]) * 3 + (s[1] === '2' ? 1 : s[1] === "'" ? 2 : 0);
+  const runSeq = (st, seq) => seq.reduce((s, m) => mulC(s, getCM()[mvIdx(m)]), st);
+  const alg = s => s.split(' ');
+  const isSolved = s => s.cp.every((v, i) => v === i) && s.co.every(v => v === 0) && s.ep.every((v, i) => v === i) && s.eo.every(v => v === 0);
+  const stOf = f => { const c = corners(f), e = edges(f); return { cp: c.cp, co: c.co, ep: e.ep, eo: e.eo }; };
+  function toFacelets(s){      // the stickers that go with a cube state (the opposite of reading them)
+    const f = new Array(54);
+    for (let fi = 0; fi < 6; fi++) f[fi * 9 + 4] = FACES[fi];
+    for (let i = 0; i < 8; i++) for (let k = 0; k < 3; k++) f[CF[i][(k + s.co[i]) % 3]] = CC[s.cp[i]][k];
+    for (let i = 0; i < 12; i++) for (let k = 0; k < 2; k++) f[EF[i][(k + s.eo[i]) % 2]] = EC[s.ep[i]][k];
+    return f.join('');
+  }
+  // turning the whole cube: the same cube, held a new way. Stickers move to new places and the colour letters are renamed so the centres are "standard" again.
+  const ROTS = {};
+  function rotTable(tok){
+    if (ROTS[tok]) return ROTS[tok];
+    const ids = Array.from({ length: 54 }, (_, i) => String.fromCharCode(65 + i)), out = Cube3D.toCells(Cube3D.apply(Cube3D.fromCells(3, ids.join(''), l => l), 3, tok), 3);
+    const pos = ids.map(c => out.indexOf(c)), tau = {};
+    for (let fi = 0; fi < 6; fi++) tau[FACES[fi]] = FACES[(pos[fi * 9 + 4] / 9) | 0];
+    return (ROTS[tok] = { pos, tau });
+  }
+  function reframe(f, tok){
+    const { pos, tau } = rotTable(tok), g = new Array(54);
+    for (let i = 0; i < 54; i++) g[pos[i]] = tau[f[i]];
+    return g.join('');
+  }
+  // search over "tokens" (fixed short sequences): fewest tokens first, then fewest moves. Two turns of the same face never follow each other.
+  function tokenSearch(st, tokens, goal, maxDepth){
+    let best = null; const path = [];
+    const go = (s, depth, last) => {
+      if (goal(s)){ const len = path.reduce((n, t) => n + t.seq.length, 0); if (!best || len < best.len) best = { len, path: path.slice() }; return; }
+      if (depth === 0) return;
+      for (const t of tokens){ if (last && t.face && t.face === last.face) continue; path.push(t); go(runSeq(s, t.seq), depth - 1, t); path.pop(); }
+    };
+    for (let d = 0; d <= maxDepth && !best; d++) go(st, d, null);
+    return best && best.path;
+  }
+  const tok = (seq, kind, name, label, face) => ({ seq: Array.isArray(seq) ? seq : alg(seq), kind, name, label, face });
+  function toActions(path){      // neighbouring tokens of the same kind become one action: U U' is one turn, M M M is "algorithm x 3"
+    const out = [];
+    for (const t of path){
+      const last = out[out.length - 1];
+      if (t.kind === 'alg' && last && last.kind === 'alg' && last.name === t.name){ last.times++; continue; }
+      if (t.kind === 'turn' && last && last.kind === 'turn' && last.label === t.label){ last.moves = merge(last.moves.concat(t.seq)); continue; }
+      out.push({ kind: t.kind, name: t.name || '', what: t.what || '', label: t.label || '', moves: t.kind === 'turn' ? merge(t.seq) : t.seq.slice(), times: 1 });
+    }
+    return out.filter(a => a.moves.length);
+  }
+  const expand = a => [].concat(...Array.from({ length: a.times }, () => a.moves));
+  const merge = seq => {   // cancel and combine neighbouring turns of the same face (U U' vanishes, U U becomes U2)
+    const out = [];
+    for (const m of seq){
+      const f = m[0], q = m[1] === '2' ? 2 : m[1] === "'" ? 3 : 1, last = out[out.length - 1];
+      if (last && last.f === f){ last.q = (last.q + q) % 4; if (!last.q) out.pop(); } else out.push({ f, q });
+    }
+    return out.map(x => x.f + ['', '', '2', "'"][x.q]);
+  };
+  const ALG = {
+    corner: ['Corner algorithm', "R U R' U'", 'Lifts the corner out, moves it round and drops it back in a little further round each time. Four moves, repeated.'],
+    right: ['Right-hand edge algorithm', "U R U' R' U' F' U F", 'Slides the edge down into the front-right slot, coming from the front.'],
+    left: ['Left-hand edge algorithm', "U' F' U F U R U' R'", 'Slides the edge down into the front-right slot, coming from the right side.'],
+    cross: ['Yellow cross algorithm', "F R U R' U' F'", 'Flips some of the top edges so more of them show yellow on top.'],
+    edges: ['Yellow edge algorithm', "R U R' U R U2 R' U", 'Swaps the front and left top edges. The back and right ones stay where they are.'],
+    swap: ['Corner swap algorithm', "U R U' L' U R' U' L", 'Moves three top corners round in a circle. The corner at the front-right stays put.'],
+    twist: ['Corner twist algorithm', "R' D' R D", 'Twists the front-right top corner a third of a turn each time you repeat it. The pieces below get mixed up and are put right by the later turns.']
+  };
+  const STEPS = [
+    ['White daisy (the cross made)', 'Goal: the four white edge pieces (the ones with one white sticker) sit around the yellow centre on top, with white facing up. It looks like a daisy. Find a white edge anywhere on the cube and turn the face it is on to lift it into the top layer. Turn the top layer to keep finished petals out of the way.'],
+    ['White cross: match the centres', 'Goal: the white cross on the bottom. One petal at a time: turn the top layer until the petal\'s side colour sits above the centre of the same colour, then turn that face half way. The petal drops to the bottom with its side colour matching the centre.'],
+    ['First white corner', 'Goal: fill the bottom corner slots. A white corner in the top layer is above its slot when its two other colours match the two centres beside that slot. Turn the top layer until it is directly above, then repeat the corner algorithm until it drops in with white facing down.'],
+    ['Second white corner', 'The same again: bring a white corner to the top layer, turn the top layer until it is above its slot, then repeat the corner algorithm.'],
+    ['Third white corner', 'The same again for the next white corner.'],
+    ['Fourth white corner', 'The last white corner. When it is in, the whole white side is solved and the side centres match their stripes.'],
+    ['First side piece', 'Goal: fill the middle layer with the edge pieces that have no yellow. Turn the top layer until the edge\'s front colour matches the front centre. If its top colour matches the right centre, use the right-hand algorithm. If the edge is instead at the right with its right colour matching the right centre, use the left-hand algorithm.'],
+    ['Second side piece', 'The same again for the next middle-layer edge.'],
+    ['Third side piece', 'The same again for the next middle-layer edge.'],
+    ['Fourth side piece', 'The last middle-layer edge. Two layers are now solved. If an edge is stuck in the middle layer the wrong way, the algorithm lifts it out first.'],
+    ['Yellow cross: dot, L, line, cross', 'Goal: the yellow plus sign on top. Look at the yellow pieces on top. You will see a dot, an L, a line, or the cross. The same algorithm takes you from dot to L, from L to line, and from line to cross. Hold the L pointing to the back and left, and the line running left to right.'],
+    ['Yellow cross pieces: match the centres', 'Goal: every yellow cross edge matches the centre beside it. Turn the top layer until at least two match. If two neighbours match, hold them at the back and right and do the algorithm. If none or opposite ones match, do the algorithm once and look again.'],
+    ['Yellow corners: put in the right place', 'Goal: each yellow corner sits between the three centres of its colours (twisted is fine for now). Find a corner that is already in the right place and hold it at the front-right, top. Do the algorithm to move the other three round. If none is right, do it once from any hold and look again.'],
+    ['Yellow corners: twist', 'Goal: yellow facing up on every corner. Keep one yellow corner at the front-right, top and repeat the twist algorithm until its yellow faces up (2 or 4 times). The cube looks mixed up in between. That is normal. Turn the top layer to bring the next corner round. Do not turn the whole cube.']
   ];
-  return tests.map(([name, ok]) => ({ name, ok: !!ok }));
-}
+  const ROT_ORDER = [null, 'y', "y'", 'y2'];
+  function pickRot(f, ok){      // the smallest turn of the whole cube about the vertical after which ok(state) holds
+    for (const t of ROT_ORDER){ const g = t ? reframe(f, t) : f; if (ok(stOf(g))) return { tok: t, f: g }; }
+    return null;
+  }
+  const crossOK = s => [4, 5, 6, 7].every(i => s.ep[i] === i && s.eo[i] === 0);
+  const cornersDone = s => [4, 5, 6, 7].filter(j => s.cp[j] === j && s.co[j] === 0).length;
+  const middleDone = s => [8, 9, 10, 11].filter(j => s.ep[j] === j && s.eo[j] === 0).length;
+  const petals = s => [4, 5, 6, 7].filter(j => { const p = s.ep.indexOf(j); return p < 4 && s.eo[p] === 0; }).length;
+  const crossPlaced = s => [4, 5, 6, 7].filter(j => s.ep[j] === j && s.eo[j] === 0).length;
+  const TOPT = (label) => [tok(['U'], 'turn', '', label, 'U'), tok(["U'"], 'turn', '', label, 'U'), tok(['U2'], 'turn', '', label, 'U')];
+  const algTok = (k, label) => Object.assign(tok(ALG[k][1], 'alg', ALG[k][0], label || '', null), { what: ALG[k][2] });
+  const algAct = (k, label, times = 1) => ({ kind: 'alg', name: ALG[k][0], what: ALG[k][2], label, moves: alg(ALG[k][1]), times });
+  function beginner3(f0){      // f0: the 54 stickers as painted (white on top, green in front). Returns the steps, or null.
+    if (!check(3, f0).ok) return null;
+    const W = { f: f0 }, steps = []; let cur = [];
+    const S = () => stOf(W.f);
+    const play = acts => { for (const a of acts) cur.push(a); W.f = toFacelets(runSeq(S(), [].concat(...acts.map(expand)))); };
+    const rot = (t, label) => { W.f = reframe(W.f, t); cur.push({ kind: 'rotate', name: '', label, moves: [t], times: 1 }); };
+    const end = i => { steps.push({ name: STEPS[i][0], text: STEPS[i][1], actions: cur }); cur = []; };
+    // 1. daisy
+    rot('z2', 'Turn the whole cube over (left to right) so the white centre is at the bottom and the yellow centre on top. Green stays in front.');
+    const DT = TOPT('Turn the top layer to line up the next white edge, or to move a finished petal out of the way').concat([].concat(...['F', 'R', 'B', 'L'].map(fc => ['', "'", '2'].map(sf => tok([fc + sf], 'turn', '', 'Turn this face to lift a white edge into the top layer with its white sticker facing up', fc)))));
+    for (let target = 1; target <= 4; target++){
+      const s = S(); if (petals(s) >= target) continue;
+      const path = tokenSearch(s, DT, x => petals(x) >= target, 5); if (!path) return null; play(toActions(path));
+    }
+    end(0);
+    // 2. match petals to centres
+    for (let k = 0; k < 4; k++){
+      if (crossPlaced(S()) >= 4) break;
+      const pick = pickRot(W.f, x => { const p = x.ep.indexOf(5); return p < 4 && x.eo[p] === 0; });
+      if (!pick) return null;
+      if (pick.tok) rot(pick.tok, 'Turn the whole cube so the front centre is the colour of a petal you have not sent down yet.');
+      const base = crossPlaced(S());
+      const path = tokenSearch(S(), TOPT('Turn the top layer until the petal\'s side colour is directly above the front centre of the same colour').concat([tok(['F2'], 'turn', '', 'Turn the front half way (two quarter turns). The petal drops to the bottom, white side down, matching the centre.', 'F')]), x => crossPlaced(x) >= base + 1, 3);
+      if (!path) return null; play(toActions(path));
+    }
+    if (crossPlaced(S()) < 4) return null;
+    end(1);
+    // 3-6. white corners, one at a time
+    for (let k = 0; k < 4; k++){
+      if (cornersDone(S()) < k + 1){
+        for (let g = 0; g < 4 && ![4, 5, 6, 7].some(j => S().cp.indexOf(j) < 4); g++){
+          const pick = pickRot(W.f, x => { const c = x.cp[4]; return c >= 4 && !(c === 4 && x.co[4] === 0); });
+          if (!pick) return null;
+          if (pick.tok) rot(pick.tok, 'Turn the whole cube so the stuck white corner is at the front-right, bottom.');
+          play([algAct('corner', 'A white corner is stuck in the bottom layer (wrong slot or twisted). Do the algorithm once to lift it into the top layer.')]);
+        }
+        const pick = pickRot(W.f, x => x.cp.indexOf(4) < 4);
+        if (!pick) return null;
+        if (pick.tok) rot(pick.tok, 'Turn the whole cube so a white corner that is in the top layer belongs in the bottom front-right slot.');
+        const base = cornersDone(S());
+        const path = tokenSearch(S(), TOPT('Turn the top layer until the white corner is directly above its slot (top, front-right)').concat([algTok('corner', 'Repeat until the corner drops in with white facing down.')]), x => crossOK(x) && cornersDone(x) >= base + 1, 7);
+        if (!path) return null; play(toActions(path));
+      }
+      end(2 + k);
+    }
+    // 7-10. middle layer
+    for (let k = 0; k < 4; k++){
+      if (middleDone(S()) < k + 1){
+        for (let g = 0; g < 4 && ![8, 9, 10, 11].some(j => S().ep.indexOf(j) < 4); g++){
+          const pick = pickRot(W.f, x => { const e = x.ep[8]; return e >= 8 && !(e === 8 && x.eo[8] === 0); });
+          if (!pick) return null;
+          if (pick.tok) rot(pick.tok, 'Turn the whole cube so the stuck side piece is at the front-right.');
+          play([algAct('right', 'A side piece is stuck in the middle layer (wrong slot or flipped). Do the algorithm once to lift it into the top layer.')]);
+        }
+        const pick = pickRot(W.f, x => x.ep.indexOf(8) < 4);
+        if (!pick) return null;
+        if (pick.tok) rot(pick.tok, 'Turn the whole cube so a side piece that is in the top layer belongs in the front-right slot of the middle layer.');
+        const base = middleDone(S());
+        const path = tokenSearch(S(), TOPT('Turn the top layer until the side piece is at the top-front with its front colour matching the front centre, or at the top-right with its right colour matching the right centre').concat([algTok('right', 'Use this when the edge is at the top-front and its top colour matches the right centre.'), algTok('left', 'Use this when the edge is at the top-right and its top colour matches the front centre.')]), x => crossOK(x) && cornersDone(x) === 4 && middleDone(x) >= base + 1, 4);
+        if (!path) return null; play(toActions(path));
+      }
+      end(6 + k);
+    }
+    // 11. yellow cross: dot, L, line, cross
+    for (let g = 0; g < 5; g++){
+      const set = s => [0, 1, 2, 3].filter(i => s.eo[i] === 0), n = set(S()).length;
+      if (n === 4) break;
+      const adj = n === 2 && (set(S())[1] - set(S())[0]) % 2 === 1 || (n === 2 && set(S()).join() === '0,3');
+      const want = n === 0 ? null : adj ? '2,3' : '0,2', name = n === 0 ? 'Dot' : adj ? 'L shape' : 'Line';
+      const pick = want ? pickRot(W.f, x => set(x).join() === want) : { tok: null };
+      if (!pick) return null;
+      if (pick.tok) rot(pick.tok, name === 'L shape' ? 'You have an L (two yellow edges next to each other). Turn the whole cube so the L points to the back and the left, like the hands of a clock at 12 and 9.' : 'You have a line (two yellow edges opposite each other). Turn the whole cube so the line runs left to right.');
+      play([algAct('cross', name === 'Dot' ? 'You have a dot (only the yellow centre). Do the algorithm once, holding the cube any way you like. You will get an L.' : name === 'L shape' ? 'Do the algorithm. You will get a line.' : 'Do the algorithm. You will get the cross.')]);
+    }
+    if (S().eo.slice(0, 4).some(v => v !== 0)) return null;
+    end(10);
+    // 12. match the yellow cross pieces to the centres
+    for (let g = 0; g < 6; g++){
+      const m = s => [0, 1, 2, 3].filter(i => s.ep[i] === i);
+      let bestU = 0, bestN = -1;
+      for (let u = 0; u < 4; u++){ const s = runSeq(S(), Array.from({ length: u }, () => 'U')), c = m(s).length; if (c > bestN){ bestN = c; bestU = u; } }
+      if (bestU) play([{ kind: 'turn', name: '', label: 'Turn the top layer until as many yellow cross pieces as possible match the centre colour beside them.', moves: [['U', 'U2', "U'"][bestU - 1]], times: 1 }]);
+      if (bestN === 4) break;
+      const set = m(S()), adjPair = set.length === 2 && (set[1] - set[0] === 1 || set.join() === '0,3');
+      const pick = adjPair ? pickRot(W.f, x => m(x).join() === '0,3') : { tok: null };
+      if (!pick) return null;
+      if (pick.tok) rot(pick.tok, 'Two neighbouring pieces match: turn the whole cube so those two are at the back and the right.');
+      play([algAct('edges', adjPair ? 'Do the algorithm. The two edges at the back and right stay, the front and left swap.' : 'Do the algorithm once, then look again.')]);
+    }
+    { const s = S(); if (![0, 1, 2, 3].every(i => s.ep[i] === i)) return null; }
+    end(11);
+    // 13. place the yellow corners
+    for (let g = 0; g < 4; g++){
+      const s = S(), ok = [0, 1, 2, 3].filter(i => s.cp[i] === i);
+      if (ok.length === 4) break;
+      const pick = ok.length ? pickRot(W.f, x => x.cp[0] === 0) : { tok: null };
+      if (!pick) return null;
+      if (pick.tok) rot(pick.tok, 'Turn the whole cube so the corner that is already in the right place is at the front-right, top.');
+      play([algAct('swap', ok.length ? 'Do the algorithm. The corner at the front-right, top stays still while the other three move round.' : 'No corner is in the right place yet: do the algorithm once from any hold, then look again.')]);
+    }
+    { const s = S(); if (![0, 1, 2, 3].every(i => s.cp[i] === i)) return null; }
+    end(12);
+    // 14. twist the yellow corners
+    for (let n = 0; n < 4 && !S().co.every(v => v === 0); n++){      // stop as soon as every corner is twisted right
+      const reps = S().co[0] === 1 ? 2 : S().co[0] === 2 ? 4 : 0;
+      if (reps) play([algAct('twist', 'Repeat until yellow faces up on the front-right, top corner. The rest of the cube looks mixed up. That is normal.', reps)]);
+      play([{ kind: 'turn', name: '', label: 'Turn the top layer to bring the next corner to the front-right, top. Do not turn the whole cube.', moves: ['U'], times: 1 }]);
+    }
+    const fin = tokenSearch(S(), TOPT('Turn the top layer to line it up').concat(['D', "D'", 'D2'].map(m => tok([m], 'turn', '', 'Turn the bottom layer to line it up', 'D'))), isSolved, 2);
+    if (!fin) return null; play(toActions(fin));
+    end(13);
+    return isSolved(S()) ? steps : null;
+  }
+  // ---- 2x2: the beginner method (first layer, then the last layer), using the same routines as the 3x3 ----
+  // The 2x2 is treated as a 3x3 whose edges and centres we ignore, so the same algorithms and whole-cube turns apply.
+  const cornersSolved = s => s.cp.every((v, i) => v === i) && s.co.every(v => v === 0);
+  function beginner2(cells){       // cells: the 24 stickers as painted. Returns the steps, or null.
+    const chk = check(2, cells); if (!chk.ok) return null;
+    const c = chk.canon, g = new Array(54), colour = NAMES[cells[14]] || 'first-layer';   // the colour of the bottom-left-back corner's bottom sticker is the colour of the layer we build
+    for (let fi = 0; fi < 6; fi++){ for (let i = 0; i < 9; i++) g[fi * 9 + i] = FACES[fi]; for (let k = 0; k < 4; k++) g[fi * 9 + (k >> 1) * 6 + (k & 1) * 2] = c[fi * 4 + k]; }
+    const W = { f: g.join('') }, steps = []; let cur = [];
+    const S = () => stOf(W.f);
+    const play = acts => { for (const a of acts) cur.push(a); W.f = toFacelets(runSeq(S(), [].concat(...acts.map(expand)))); };
+    const rot = (t, label) => { W.f = reframe(W.f, t); cur.push({ kind: 'rotate', name: '', label, moves: [t], times: 1 }); };
+    const names = [
+      ['First corner', `Hold the cube the way you painted it. The corner at the bottom, back and left is already your first corner. Your first layer is the ${colour} layer on the bottom. You build the rest of it around that corner.`],
+      ['Second corner', `Goal: another ${colour} corner in the bottom layer. Find a ${colour} corner in the top layer and turn the top layer until it is right above the slot where its colours belong. Then repeat the corner algorithm until it drops in with ${colour} facing down.`],
+      ['Third corner', 'The same again for the next corner.'],
+      ['Fourth corner', `The last corner. When it is in, the whole ${colour} layer is solved on the bottom.`],
+      ['Last layer: put the corners in the right places', 'Goal: each top corner sits where its three colours belong (twisted is fine for now). Do the algorithm and turn the top layer as shown, and repeat until all four top corners are in the right places.'],
+      ['Last layer: twist the corners', STEPS[13][1]]
+    ];
+    const end = i => { steps.push({ name: names[i][0], text: names[i][1], actions: cur }); cur = []; };
+    for (let k = 0; k < 4; k++){
+      if (cornersDone(S()) < k + 1){
+        for (let gd = 0; gd < 4 && ![4, 5, 6, 7].some(j => S().cp.indexOf(j) < 4); gd++){
+          const pick = pickRot(W.f, x => { const q = x.cp[4]; return q >= 4 && !(q === 4 && x.co[4] === 0); });
+          if (!pick) return null;
+          if (pick.tok) rot(pick.tok, 'Turn the whole cube so the stuck corner is at the front-right, bottom.');
+          play([algAct('corner', 'A corner is stuck in the bottom layer (wrong slot or twisted). Do the algorithm once to lift it into the top layer.')]);
+        }
+        const pick = pickRot(W.f, x => x.cp.indexOf(4) < 4);
+        if (!pick) return null;
+        if (pick.tok) rot(pick.tok, 'Turn the whole cube so a corner that is in the top layer belongs in the bottom front-right slot.');
+        const base = cornersDone(S());
+        const path = tokenSearch(S(), TOPT('Turn the top layer until the corner is directly above its slot (top, front-right)').concat([algTok('corner', 'Repeat until the corner drops in with the first-layer colour facing down.')]), x => cornersDone(x) >= base + 1, 7);
+        if (!path) return null; play(toActions(path));
+      }
+      end(k);
+    }
+    // last layer: put the corners in the right places
+    { const path = tokenSearch(S(), TOPT('Turn the top layer as shown').concat([algTok('swap', 'The corner at the front-right, top stays still while the other three move round. Then turn the top layer as shown and look again.')]), x => cornersDone(x) === 4 && [0, 1, 2, 3].every(i => x.cp[i] === i), 8);
+      if (!path) return null; play(toActions(path)); end(4); }
+    // last layer: twist the corners
+    for (let n = 0; n < 4 && !S().co.every(v => v === 0); n++){      // stop as soon as every corner is twisted right
+      const reps = S().co[0] === 1 ? 2 : S().co[0] === 2 ? 4 : 0;
+      if (reps) play([algAct('twist', 'Repeat until the top colour faces up on the front-right, top corner. The rest of the cube looks mixed up. That is normal.', reps)]);
+      play([{ kind: 'turn', name: '', what: '', label: 'Turn the top layer to bring the next corner to the front-right, top. Do not turn the whole cube.', moves: ['U'], times: 1 }]);
+    }
+    const fin = tokenSearch(S(), TOPT('Turn the top layer to line it up').concat(['D', "D'", 'D2'].map(m => tok([m], 'turn', '', 'Turn the bottom layer to line it up', 'D'))), cornersSolved, 2);
+    if (!fin) return null; play(toActions(fin));
+    end(5);
+    return cornersSolved(S()) ? steps : null;
+  }
+  return { FACES, NAMES, OPP, solved, blank, check, corners, edges, solve2, solve3, beginner3, beginner2, flipZ2, _t: { stOf, toFacelets, reframe, runSeq, alg }, _t2: () => T2, _t3: () => T3 };
+})();
+
+/* ===== 2e. 3D CUBE PLAYER: stickers in space, a turning layer, drawn from a corner (no libraries) =====
+   x right, y up, z toward you; a sticker is { c: cubie centre, n: which way it faces, col, L: its colour letter }. A 3x3 spans -3..3, a 2x2 spans -2..2. */
+const Cube3D = (() => {
+  const K = { U: [1, 1], D: [1, -1], F: [2, 1], B: [2, -1], R: [0, 1], L: [0, -1], x: [0, 1], y: [1, 1], z: [2, 1] };   // x y z turn the whole cube like R U F
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const unit = v => { const l = Math.hypot(v[0], v[1], v[2]); return v.map(x => x / l); };
+  const rot = (k, a, v) => { const i = (k + 1) % 3, j = (k + 2) % 3, c = Math.cos(a), s = Math.sin(a), w = v.slice(); w[i] = c * v[i] - s * v[j]; w[j] = s * v[i] + c * v[j]; return w; };
+  const parse = tok => { const [k, s] = K[tok[0]]; return { k, s, q: tok[1] === '2' ? 2 : tok[1] === "'" ? -1 : 1, whole: 'xyz'.includes(tok[0]) }; };   // q: 1 clockwise quarter, -1 counter-clockwise, 2 half
+  const angle = m => -Math.PI / 2 * m.s * m.q;
+  const invert = tok => tok[0] + (tok[1] === '2' ? '2' : tok[1] === "'" ? '' : "'");
+  const VIEWS = {};
+  for (const [name, dir] of [['front', [1, 1, 1]], ['back', [-1, -1, -1]]]){ const d = unit(dir), r = unit(cross([0, 1, 0], d)); VIEWS[name] = { d, r, u: cross(d, r) }; }   // front shows U F R, back shows D B L
+  const orbit = (v, u, a) => { const w = cross(u, v), c = Math.cos(a), s = Math.sin(a); return v.map((x, i) => x * c + w[i] * s); };
+  const viewAt = a => ({ d: orbit(VIEWS.front.d, VIEWS.front.u, a), r: orbit(VIEWS.front.r, VIEWS.front.u, a), u: VIEWS.front.u });   // the camera swings around the cube; at 0 it is the front view, at PI the back view
+  function fromCells(n, cells, colOf){        // cells: letters face by face (U R F D L B), each face row by row as on the net
+    const out = [], h = n - 1;
+    for (let fi = 0; fi < 6; fi++) for (let r = 0; r < n; r++) for (let c = 0; c < n; c++){
+      const u = 2 * c - h, v = h - 2 * r, L = cells[fi * n * n + r * n + c];
+      const [pos, nrm] = [[[u, h, -v], [0, 1, 0]], [[h, v, -u], [1, 0, 0]], [[u, v, h], [0, 0, 1]], [[u, -h, v], [0, -1, 0]], [[-h, v, u], [-1, 0, 0]], [[-u, v, -h], [0, 0, -1]]][fi];
+      out.push({ c: pos, n: nrm, L, col: colOf(L) });
+    }
+    return out;
+  }
+  function toCells(st, n){                        // the opposite of fromCells
+    const out = new Array(6 * n * n), h = n - 1;
+    for (const x of st){
+      const nm = x.n, c = x.c; let fi, u, v;
+      if (nm[1] === 1){ fi = 0; u = c[0]; v = -c[2]; } else if (nm[0] === 1){ fi = 1; u = -c[2]; v = c[1]; } else if (nm[2] === 1){ fi = 2; u = c[0]; v = c[1]; }
+      else if (nm[1] === -1){ fi = 3; u = c[0]; v = c[2]; } else if (nm[0] === -1){ fi = 4; u = c[2]; v = c[1]; } else { fi = 5; u = -c[0]; v = c[1]; }
+      out[fi * n * n + ((h - v) / 2) * n + (u + h) / 2] = x.L;
+    }
+    return out.join('');
+  }
+  const inLayer = (x, m, n) => m.whole || x.c[m.k] * m.s >= n - 1;
+  function apply(st, n, tok){                    // the state after a whole move
+    const m = parse(tok), a = angle(m);
+    return st.map(x => inLayer(x, m, n) ? { c: rot(m.k, a, x.c).map(Math.round), n: rot(m.k, a, x.n).map(Math.round), L: x.L, col: x.col } : x);
+  }
+  const corners = (x, hs) => { const a = [0, 1, 2].filter(i => !x.n[i]), p = x.c.map((v, i) => v + x.n[i]); return [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([u, v]) => { const q = p.slice(); q[a[0]] += u * hs; q[a[1]] += v * hs; return q; }); };
+  const avg = pts => [0, 1, 2].map(i => pts.reduce((s, p) => s + p[i], 0) / pts.length);
+  function polys(st, n, anim, view){             // anim: { tok, t } with t from 0 to 1, drawn from the state before the move
+    const V = typeof view === 'number' ? viewAt(view) : (VIEWS[view] || VIEWS.front), m = anim ? parse(anim.tok) : null, ang = anim ? angle(m) * anim.t : 0, out = [];
+    const turn = p => m ? rot(m.k, ang, p) : p;
+    for (const x of st){
+      const moving = m && inLayer(x, m, n), nn = moving ? rot(m.k, ang, x.n) : x.n;
+      if (dot(nn, V.d) <= 0.02) continue;        // facing away from us
+      let base = corners(x, 1.0), face = corners(x, 0.86);
+      if (moving){ base = base.map(turn); face = face.map(turn); }
+      const z = dot(avg(base), V.d);
+      out.push({ pts: base, fill: '#101010', z }, { pts: face, fill: x.col, z: z + 0.01 });
+    }
+    if (m && !m.whole){                          // the two cut faces, so the turning layer never shows empty space
+      const plane = m.s * (n - 2), o = [0, 1, 2].filter(i => i !== m.k), ax = [0, 0, 0], cap = [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([u, v]) => { const q = [0, 0, 0]; q[m.k] = plane; q[o[0]] = u * n; q[o[1]] = v * n; return q; });
+      ax[m.k] = 1;
+      if (dot(ax.map(c => c * m.s), V.d) > 0.02) out.push({ pts: cap, fill: '#262626', z: dot(avg(cap), V.d) - 0.02 });       // the part that stays: its cut face looks toward the turning layer
+      const spun = cap.map(turn);
+      if (dot(ax.map(c => -c * m.s), V.d) > 0.02) out.push({ pts: spun, fill: '#262626', z: dot(avg(spun), V.d) - 0.02 });  // the turning layer: its cut face looks the other way
+    }
+    out.sort((a, b) => a.z - b.z);
+    return { list: out, V };
+  }
+  function svg(st, n, anim, view){
+    const { list, V } = polys(st, n, anim, view), R = 1.9 * n, f = x => Math.round(x * 100) / 100;
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${-R} ${-R} ${2 * R} ${2 * R}" role="img" aria-label="Animated cube" style="width:100%;height:auto;display:block">` +
+      list.map(q => `<polygon points="${q.pts.map(p => f(dot(p, V.r)) + ',' + f(-dot(p, V.u))).join(' ')}" fill="${q.fill}"/>`).join('') + '</svg>';
+  }
+  return { fromCells, toCells, apply, polys, svg, invert, parse, VIEWS, viewAt };
+})();
 
 /* ===== 4. APP SHELL ===== */
 const ICONS = {
@@ -614,14 +1121,14 @@ let tab = 'timer';
 let scramble = null; // the scramble stays until inspection starts or the dice is pressed
 const activeCat = () => Store.data.categories.find(c => c.id === Store.data.settings.activeCat) || null;
 let rematchSrc = null;     // set when the scramble on screen is one you have solved before
-let rematchRate = 0.02;   // chance per new scramble; the developer tool can change it, and it returns to 2% every time the app opens
+const rematchRate = () => { const v = Store.data.settings.rematchPct; return (Number.isFinite(v) ? Math.min(Math.max(v, 0), 100) : 2) / 100; };   // chance per new scramble once Rematch is on (Settings, default 2%)
 const REMATCH_MIN = 100;  // solves needed in a category before rematches can happen (all days count, folders only affect display)
 const REMATCH_GAP = 75;   // only scrambles from at least this many solves ago can come back
 function freshScramble(cat){
   rematchSrc = null;
   if (cat && Store.data.settings.rematch){
     const mine = Store.solvesFor(cat.id);
-    if (mine.length >= REMATCH_MIN && Math.random() < rematchRate){
+    if (mine.length >= REMATCH_MIN && Math.random() < rematchRate()){
       const pool = mine.slice(0, mine.length - REMATCH_GAP).filter(x => x.scramble && (!x.scrambler || x.scrambler === cat.scrambler));
       if (pool.length){ const x = pick(pool); rematchSrc = x.id; return x.scramble; }
     }
@@ -645,8 +1152,8 @@ const TOUR = [
   ['timer', 'If inspection runs out you can still start within 2 seconds for a +2 second penalty, and after that the solve counts as a DNF. The +2, Clear +2, and DNF buttons here change your latest solve.', ['.pens']],
   ['timer', 'In this corner are your Mo3, Avg5, and Avg12, current and best. A row is highlighted with "new best" when you are on your best average. The small picture beside them shows how the scrambled puzzle should look; tap it to enlarge.', ['.avgs', '.net']],
   ['graphs', 'Graphs shows how your times and averages change. Use the checkboxes to pick which lines appear. Drag to pan, pinch or scroll to zoom, and tap a point for details. Yellow dots mark your records.', ['#avgcard']],
-  ['database', 'Solves lists every solve, newest first. Tap one to see its scramble, inspection time, and averages, add or remove a penalty, mark a DNF, or delete it. Export / Import here saves or loads the solves for this category. To back up everything, use Export / Import in Settings.', ['[data-act="catDataOpen"]', '.solves']],
-  ['timer', 'Last stop: the gear at the top left opens Settings, where you can change the theme, turn on Rematch scrambles, or replay this tutorial. Happy cubing!', ['.top [data-act="settings"]']]
+  ['database', 'Solves lists every solve, newest first. Tap one to see its scramble, inspection time, and averages, add or remove a penalty, mark a DNF, or delete it. Export / Import here saves or loads the solves for this category. To back up everything, open the menu (three bars, top left) and choose Your data.', ['[data-act="catDataOpen"]', '.solves']],
+  ['timer', 'Last stop: the three bars at the top left open the menu, where you can change settings, back up or clear your data, or replay this tutorial. Happy cubing!', ['.top [data-act="menu"]']]
 ];
 // Highlight what the current step talks about and float the tutorial bar to whichever side does not cover it.
 function placeTour(){
@@ -665,9 +1172,14 @@ function placeTour(){
 }
 if (window.addEventListener) window.addEventListener('resize', () => { if (ui.tour >= 0) placeTour(); });
 function askConfirm(c){ ui.confirm = c; ui.back = ui.screen; ui.screen = 'confirm'; }   // in-app dialog: browser confirm() is blocked in the preview
+function pinBox(c){   // typing a random 4 digit code makes deleting everything a deliberate act
+  return `<p>To confirm, type this code: <b style="font-size:1.4em;letter-spacing:.2em">${c.pin}</b></p>
+    <input id="pin" type="text" inputmode="numeric" maxlength="4" autocomplete="off" aria-label="Type the 4 digit code" data-pin="1" value="${esc(ui.pinEntry || '')}">
+    <div class="err" role="alert">${esc(ui.pinError || '')}</div>`;
+}
 function confirmView(){
   const c = ui.confirm;
-  return `<div><h2>${esc(c.title)}</h2><p>${esc(c.msg)}</p>
+  return `<div><h2>${esc(c.title)}</h2><p>${esc(c.msg)}</p>${c.pin ? pinBox(c) : ''}
     <div class="row"><button class="btn danger" data-act="confirmYes">${esc(c.label)}</button><button class="btn alt" data-act="confirmNo">Cancel</button></div></div>`;
 }
 function checkFirstRun(){
@@ -675,9 +1187,15 @@ function checkFirstRun(){
 }
 function startTutorial(){ ui.tutorial = true; ui.form = blankForm(); ui.error = ''; ui.screen = 'form'; } // hook for Settings (Step 8)
 
+function storeNotice(){
+  const w = t => `<p class="hint">${t}</p>`;
+  return (Store.recovered === 'backup' ? w('Your saved data could not be read, so the app restored its backup copy. Your most recent solve or change may be missing.') : '') +
+    (Store.recovered === 'none' ? w('Your saved data could not be read and there was no backup, so the app started empty.') : '') +
+    (Store.saveFailed ? w('Your latest changes could not be saved. The phone storage may be full. Open the menu and use Your data to keep a copy.') : '');
+}
 function topBar(cat){
-  return `<div class="top"><button class="btn alt" data-act="settings" aria-label="Settings">
-      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9L7 7M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg></button>
+  return `<div class="top"><button class="btn alt" data-act="menu" aria-label="Menu">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
     <button class="btn alt pick" data-act="picker" aria-label="Change category">${cat ? esc(cat.name) : 'No category'} &#9662;</button></div>`;
 }
 function formView(){
@@ -711,13 +1229,154 @@ function pickerView(){
   return `<div><div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">Categories</h2>
     <button class="btn alt" data-act="closeOverlay">Close</button></div>${rows}<button class="btn" data-act="newCat">New category</button></div>`;
 }
+const ROT_WORDS = { x: 'tip the whole cube so the front comes up to the top', "x'": 'tip the whole cube so the front goes down to the bottom', x2: 'flip the whole cube over', y: 'spin the whole cube so the front goes to the left', "y'": 'spin the whole cube so the front goes to the right', y2: 'spin the whole cube half way round', z: 'tilt the whole cube so the top goes to the right', "z'": 'tilt the whole cube so the top goes to the left', z2: 'turn the whole cube upside down (left to right)' };
+function beginnerResult(r){
+  if (!r.steps) return '<p style="color:var(--bad)" role="status">Something went wrong working out the steps. Check the stickers and try again.</p>';
+  const flat = a => a.moves.join(' ');
+  const total = r.steps.reduce((n, s) => n + s.actions.reduce((m, a) => m + a.moves.length * a.times, 0), 0);
+  if (!total) return '<p style="color:var(--good)" role="status">This cube is already solved.</p>';
+  const act = a => a.kind === 'rotate'
+    ? `<li><b>Turn the whole cube:</b> <span class="scr">${flat(a)}</span><br><span class="mute">${esc(ROT_WORDS[a.moves[0]] || '')}. ${esc(a.label)}</span></li>`
+    : a.kind === 'alg'
+      ? `<li><b>${esc(a.name)}</b>${a.times > 1 ? ` <b>&times; ${a.times}</b>` : ''}: <span class="scr">${flat(a)}</span><br><span class="mute">${esc(a.label)}</span><br><span class="mute"><i>${esc(a.what || '')}</i></span></li>`
+      : `<li><b>Turn:</b> <span class="scr">${flat(a)}</span><br><span class="mute">${esc(a.label)}</span></li>`;
+  return `<h2 style="margin-top:20px">Beginner steps: ${r.steps.length} steps</h2>
+    <div class="row" style="margin:8px 0"><button class="btn" data-act="playerOpen">Watch it</button></div>
+    <p><b>Before you start:</b> hold the cube the way you painted it${r.n === 3 ? ' (white centre on top, green in front)' : ''}. Some steps tell you to turn the whole cube. Those turns are written x, y and z. Do them exactly as shown, so each algorithm is always done in the same place.</p>
+    ${r.steps.map((s, i) => `<h2 style="margin-top:18px">Step ${i + 1}: ${esc(s.name)}</h2><p class="mute" style="margin:4px 0">${esc(s.text)}</p>
+      ${s.actions.length ? `<ol style="margin:6px 0;padding-left:20px">${s.actions.map(act).join('')}</ol>` : '<p class="mute" style="margin:6px 0">Already done. No moves needed.</p>'}`).join('')}
+    <p class="mute" style="margin-top:18px">Turn each face clockwise as you look straight at that face. A &#39; (apostrophe) means counter-clockwise, and 2 means a half turn. x, y and z turn the whole cube like R, U and F.</p>`;
+}
+function solverResult(S){
+  const r = S.result;
+  if (!r || r.cells !== S.cells || (r.mode || 'short') !== (S.mode === 'beginner' ? 'beginner' : 'short')) return '';
+  if (r.mode === 'beginner' && !r.busy) return beginnerResult(r);
+  if (r.busy) return '<p class="mute" role="status">Finding solutions&hellip;</p>';
+  if (!r.moves) return '<p style="color:var(--bad)" role="status">That cube cannot be solved. Check the stickers.</p>';
+  if (!r.moves.length) return '<p style="color:var(--good)" role="status">This cube is already solved.</p>';
+  return `<h2 style="margin-top:20px">${r.n === 3 ? 'Short solution' : 'Shortest solution'}: ${r.moves.length} ${r.moves.length === 1 ? 'move' : 'moves'}</h2>
+    <p class="scr" style="margin:0">${r.moves.join(' ')}</p>
+    <div class="row" style="margin:10px 0"><button class="btn" data-act="playerOpen">Watch it</button></div>
+    <p class="mute">Hold the cube the same way you painted it. Turn each face clockwise as you look straight at that face. A &#39; (apostrophe) means counter-clockwise, and 2 means a half turn.</p>`;
+}
+const SOLVER_COL = { U: '#ffffff', R: '#b71234', F: '#009b48', D: '#ffd500', L: '#ff5800', B: '#0046ad' };
+const solverState = () => ui.solver || (ui.solver = { n: 3, cells: Solver.blank(3), pick: 'U' });
+function solverView(){
+  const S = solverState(), n = S.n, sz = 28, OFF = { U: [1, 0], R: [2, 1], F: [1, 1], D: [1, 2], L: [0, 1], B: [3, 1] }, res = Solver.check(n, S.cells);
+  let rects = '';
+  for (let fi = 0; fi < 6; fi++) for (let r = 0; r < n; r++) for (let c = 0; c < n; c++){
+    const i = fi * n * n + r * n + c, v = S.cells[i], o = OFF[Solver.FACES[fi]], fixed = n === 3 && r === 1 && c === 1;
+    rects += `<rect x="${(o[0] * n + c) * sz + 1}" y="${(o[1] * n + r) * sz + 1}" width="${sz - 2}" height="${sz - 2}" rx="4" fill="${v === '.' ? 'var(--panel)' : SOLVER_COL[v]}" stroke="${v === '.' ? 'var(--mute)' : '#1c1c1c'}" stroke-width="1.5"${v === '.' ? ' stroke-dasharray="3 3"' : ''}${fixed ? ' aria-label="fixed centre"' : ` data-act="solverCell" data-i="${i}" style="cursor:pointer"`}/>`;
+  }
+  const used = {}; S.cells.split('').forEach(x => { used[x] = (used[x] || 0) + 1; });
+  const pal = Solver.FACES.split('').map(L => `<button class="btn alt" data-act="solverPick" data-v="${L}" aria-pressed="${S.pick === L}" aria-label="${Solver.NAMES[L]}, ${Math.max(0, n * n - (used[L] || 0))} left"
+    style="background:${SOLVER_COL[L]};border:3px solid ${S.pick === L ? 'var(--blue)' : 'var(--line)'};width:46px;height:46px;padding:0;color:#fff;text-shadow:0 0 3px #000,0 0 3px #000">${Math.max(0, n * n - (used[L] || 0))}</button>`).join('');
+  return `<div><div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">Solver</h2>
+    <button class="btn alt" data-act="toMenu">Back</button></div>
+    <div class="row" style="margin-top:12px"><button class="btn ${n === 3 ? '' : 'alt'}" data-act="solverN" data-v="3" aria-pressed="${n === 3}">3x3</button>
+      <button class="btn ${n === 2 ? '' : 'alt'}" data-act="solverN" data-v="2" aria-pressed="${n === 2}">2x2</button></div>
+    <div class="row" style="margin-top:8px"><button class="btn ${S.mode === 'beginner' ? 'alt' : ''}" data-act="solverMode" data-v="short" aria-pressed="${S.mode !== 'beginner'}">Short solution</button>
+      <button class="btn ${S.mode === 'beginner' ? '' : 'alt'}" data-act="solverMode" data-v="beginner" aria-pressed="${S.mode === 'beginner'}">Beginner steps</button></div>
+    <p class="mute">${n === 3 ? 'Hold the cube with white on top and green in front. The centre stickers are fixed.' : 'Hold the cube any way you like.'} Pick a colour, then tap the squares to paint them, or pick Erase to clear squares again. The number on each colour is how many stickers of it are left.</p>
+    <div class="row" style="gap:8px">${pal}<button class="btn alt" data-act="solverPick" data-v="." aria-pressed="${S.pick === '.'}" aria-label="Eraser" style="border:3px solid ${S.pick === '.' ? 'var(--blue)' : 'var(--line)'};height:46px;padding:0 14px">Erase</button></div>
+    <svg viewBox="0 0 ${4 * n * sz} ${3 * n * sz}" style="width:100%;max-width:440px;display:block;margin:14px 0" role="group" aria-label="Cube net, unfolded">${rects}</svg>
+    <div class="row"><button class="btn alt" data-act="solverScr">Use current scramble</button><button class="btn alt" data-act="solverSolved">Solved cube</button><button class="btn alt" data-act="solverClear">Clear</button></div>
+    ${S.note && S.note.cells === S.cells ? `<p class="mute" style="margin:8px 0 0">${esc(S.note.text)}</p>` : ''}
+    <p role="status" style="min-height:3em;margin:12px 0 0;color:${res.ok ? 'var(--good)' : res.kind === 'empty' ? 'var(--mute)' : 'var(--bad)'}">${res.ok ? 'This cube looks valid.' : esc(res.msg)}</p>
+    <div class="row"><button class="btn" data-act="solverSolve" ${res.ok ? '' : 'disabled'}>Solve</button></div>
+    ${solverResult(S)}</div>`;
+}
+/* ===== THE PLAYER: watch the solution turn on a 3D cube ===== */
+const PL = { n: 3, states: [], moves: [], i: 0, playing: false, speed: 'normal', view: 'front', auto: true, anim: null, raf: 0, timer: 0, steps: 0 };
+const PL_DUR = { slow: 1500, normal: 850, fast: 420 }, PL_VIEW_MS = 700;
+const plEase = t => t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+const plTheta = v => v === 'back' ? Math.PI : 0;
+const plWhole = tok => 'xyz'.includes(tok[0]);
+function plStop(){ cancelAnimationFrame(PL.raf); clearTimeout(PL.timer); PL.playing = false; PL.anim = null; }
+function plOpen(S){
+  const r = S.result, beginner = r.mode === 'beginner', n = r.n;
+  plStop();
+  PL.n = n; PL.i = 0; PL.view = 'front'; PL.auto = true; PL.steps = beginner ? r.steps.length : 0;
+  if (beginner){
+    PL.moves = [];
+    r.steps.forEach((s, si) => s.actions.forEach(a => { for (let t = 0; t < a.times; t++) a.moves.forEach(tok => PL.moves.push({ tok, step: si, name: s.name, aname: a.name || '', what: a.what || '', label: a.label || '', kind: a.kind })); }));
+  } else PL.moves = r.moves.map(tok => ({ tok, step: -1, name: '', aname: '', label: '', kind: 'turn' }));
+  PL.states = [Cube3D.fromCells(n, S.cells, L => SOLVER_COL[L])];
+  PL.moves.forEach(m => PL.states.push(Cube3D.apply(PL.states[PL.states.length - 1], n, m.tok)));
+}
+function plWords(tok, st){
+  const T = tok[0], q = tok[1];
+  if (plWhole(T)){
+    const way = { x: ['the front face goes up to the top', 'the front face goes down to the bottom'], y: ['the front face goes to the left', 'the front face goes to the right'], z: ['the top face goes to the right', 'the top face goes to the left'] }[T];
+    return q === '2' ? 'Flip the whole cube over (a half turn). You are turning the whole cube, not one layer.' : `Turn the whole cube, not one layer, so ${way[q === "'" ? 1 : 0]}.`;
+  }
+  const side = { U: 'top', D: 'bottom', F: 'front', B: 'back', R: 'right', L: 'left' }[T];
+  const vec = { U: [0, 1, 0], D: [0, -1, 0], F: [0, 0, 1], B: [0, 0, -1], R: [1, 0, 0], L: [-1, 0, 0] }[T];
+  const c = PL.n === 3 && st && st.find(x => x.n.join() === vec.join() && x.c.filter(v => v).length === 1), colour = c && Solver.NAMES[c.L];
+  const how = q === '2' ? 'a half turn (either way)' : q === "'" ? 'a quarter turn counter-clockwise' : 'a quarter turn clockwise';
+  return `Turn the ${side} side${colour ? ` (the one with the ${colour} centre)` : ''} ${how}${q === '2' ? '.' : ', as if you were looking straight at that side.'}`;
+}
+function plDraw(now){
+  const el = document.getElementById('pcube'); if (!el) return;
+  const a = PL.anim, t = a ? plEase(Math.min(1, ((now === undefined ? performance.now() : now) - a.t0) / a.dur)) : 0, st = PL.states[PL.i];
+  if (a && a.kind === 'view') el.innerHTML = Cube3D.svg(st, PL.n, null, a.from + (a.to - a.from) * t);
+  else if (a) el.innerHTML = Cube3D.svg(st, PL.n, { tok: a.tok, t }, plTheta(PL.view));
+  else el.innerHTML = Cube3D.svg(st, PL.n, null, plTheta(PL.view));
+}
+const plMoveAnim = (dir, tok, t0) => ({ kind: 'move', dir, tok, t0, dur: PL_DUR[PL.speed] * (tok[1] === '2' ? 1.4 : 1) });
+function plStart(dir){
+  if (PL.anim) return false;
+  if ((dir > 0 && PL.i >= PL.moves.length) || (dir < 0 && PL.i <= 0)) return false;
+  const tok = dir > 0 ? PL.moves[PL.i].tok : Cube3D.invert(PL.moves[PL.i - 1].tok), face = tok[0], now = performance.now();
+  const need = null;      // the camera stays where you put it; every layer turn can be followed from the front view. Only the Flip view button swings it.
+  PL.anim = need ? { kind: 'view', from: plTheta(PL.view), to: plTheta(need), target: need, t0: now, dur: PL_VIEW_MS, then: { dir, tok } } : plMoveAnim(dir, tok, now);
+  PL.raf = requestAnimationFrame(plTick);
+  return true;
+}
+function plTick(now){
+  const a = PL.anim; if (!a) return;
+  if (ui.screen !== 'player'){ plStop(); return; }
+  if (now - a.t0 >= a.dur){
+    if (a.kind === 'view'){
+      PL.view = a.target;
+      if (a.then){ PL.anim = plMoveAnim(a.then.dir, a.then.tok, now); plDraw(now); PL.raf = requestAnimationFrame(plTick); return; }
+      PL.anim = null; render(); return;
+    }
+    PL.i += a.dir; PL.anim = null;
+    if (PL.playing && PL.i >= PL.moves.length) PL.playing = false;
+    render();
+    if (PL.playing) PL.timer = setTimeout(() => { if (PL.playing && ui.screen === 'player') plStart(1); }, 220);
+    return;
+  }
+  plDraw(now); PL.raf = requestAnimationFrame(plTick);
+}
+function playerView(){
+  const P = PL, total = P.moves.length, done = P.i >= total, m = done ? null : P.moves[P.i];
+  const btn = (act, label, extra = '') => `<button class="btn alt" data-act="${act}" ${extra}>${label}</button>`;
+  const speed = ['slow', 'normal', 'fast'].map(s => `<button class="btn ${P.speed === s ? '' : 'alt'}" data-act="playerSpeed" data-v="${s}" aria-pressed="${P.speed === s}">${s[0].toUpperCase() + s.slice(1)}</button>`).join('');
+  const lab = done ? '' : (m.aname ? esc(m.aname) + (m.label ? ': ' : '') : '') + esc(m.label) + (m.what && m.kind === 'alg' ? ' <i>' + esc(m.what) + '</i>' : '');
+  // every text block has a fixed height, so the picture and the buttons never move when the words change
+  return `<div><div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">Watch the solution</h2>
+    <button class="btn alt" data-act="playerClose">Back</button></div>
+    <p class="mute" role="status" style="margin:10px 0 0;min-height:2.9em">${m && m.step >= 0 ? `Step ${m.step + 1} of ${P.steps}: ${esc(m.name)}. ` : ''}${done ? 'Finished.' : `Move ${P.i + 1} of ${total}`}</p>
+    <div id="pcube" style="max-width:420px;margin:6px auto">${Cube3D.svg(P.states[P.i], P.n, null, plTheta(P.view))}</div>
+    <p class="scr" style="text-align:center;margin:0;font-size:34px;height:1.5em;line-height:1.5em">${done ? '&#10003;' : esc(m.tok)}</p>
+    <p style="text-align:center;margin:4px 0 0;min-height:5.9em;${done ? 'color:var(--good)' : ''}" role="status">${done ? 'The cube is solved.' : esc(plWords(m.tok, P.states[P.i]))}</p>
+    <p class="mute" style="text-align:center;margin:4px 0 0;min-height:8.8em;font-size:13px">${lab}</p>
+    <div class="row" style="justify-content:center;margin-top:10px">${btn('playerBack', '&#9664; Back', P.i > 0 ? '' : 'disabled')}<button class="btn" data-act="playerPlay">${P.playing ? 'Pause' : done ? 'Play again' : 'Play'}</button>${btn('playerNext', 'Next &#9654;', done ? 'disabled' : '')}</div>
+    <div class="row" style="justify-content:center;margin-top:10px">${speed}</div>
+    <div class="row" style="justify-content:center;margin-top:10px">${btn('playerView', 'Flip view')}${btn('playerRestart', 'Start over')}</div></div>`;
+}
 function overlayView(){
+  if (ui.screen === 'player') return playerView();
+  if (ui.screen === 'solver') return solverView();
   if (ui.screen === 'ask') return `<div><h2>Welcome to Cube Timer</h2>
     <p>Want a quick tutorial? It walks you through making your first category, then shows you around.</p>
     <div class="row"><button class="btn" data-act="tutYes">Yes, show me</button><button class="btn alt" data-act="tutNo">No thanks</button></div></div>`;
   if (ui.screen === 'confirm') return confirmView();
   if (ui.screen === 'solve') return solveDetail();
   if (ui.screen === 'data') return dataView();
+  if (ui.screen === 'menu') return menuView();
   if (ui.screen === 'settings') return settingsView();
   if (ui.screen === 'scramble') return `<div><div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">Scramble</h2>
     <button class="btn alt" data-act="closeOverlay">Close</button></div><p class="scr" style="white-space:pre-line;margin-top:16px">${esc(currentScramble())}</p>${bigNet()}</div>`;
@@ -734,12 +1393,39 @@ function catActions(act, t){
     case 'tutYes': ui.tutorial = true; ui.screen = 'form'; return true;
     case 'tutNo': Store.data.settings.tutorialSeen = true; Store.save(); ui.screen = 'form'; return true;
     case 'picker': ui.screen = 'picker'; return true;
+    case 'menu': case 'toMenu': ui.screen = 'menu'; return true;
+    case 'solver': solverState(); ui.screen = 'solver'; return true;
+    case 'playerOpen': plOpen(solverState()); ui.screen = 'player'; return true;
+    case 'playerClose': plStop(); ui.screen = 'solver'; return true;
+    case 'playerPlay': if (PL.playing){ PL.playing = false; clearTimeout(PL.timer); } else { if (!PL.anim && PL.i >= PL.moves.length) PL.i = 0; PL.playing = true; plStart(1); } return true;
+    case 'playerNext': PL.playing = false; clearTimeout(PL.timer); plStart(1); return true;
+    case 'playerBack': PL.playing = false; clearTimeout(PL.timer); plStart(-1); return true;
+    case 'playerRestart': plStop(); PL.i = 0; return true;
+    case 'playerSpeed': PL.speed = ['slow', 'fast'].includes(t.dataset.v) ? t.dataset.v : 'normal'; return true;
+    case 'playerView': { PL.auto = false; if (!PL.anim){ const to = PL.view === 'front' ? 'back' : 'front'; PL.anim = { kind: 'view', from: plTheta(PL.view), to: plTheta(to), target: to, t0: performance.now(), dur: PL_VIEW_MS }; PL.raf = requestAnimationFrame(plTick); } return true; }
+    case 'solverMode': solverState().mode = t.dataset.v === 'beginner' ? 'beginner' : 'short'; return true;
+    case 'solverN': { const S = solverState(), n = t.dataset.v === '2' ? 2 : 3; if (S.n !== n){ S.n = n; S.cells = Solver.blank(n); } return true; }
+    case 'solverPick': solverState().pick = t.dataset.v === '.' || Solver.FACES.includes(t.dataset.v) ? t.dataset.v : 'U'; return true;
+    case 'solverCell': { const S = solverState(), i = parseInt(t.dataset.i, 10); if (i >= 0 && i < S.cells.length && !(S.n === 3 && i % 9 === 4)) S.cells = S.cells.slice(0, i) + S.pick + S.cells.slice(i + 1); return true; }
+    case 'solverClear': { const S = solverState(); S.cells = Solver.blank(S.n); return true; }
+    case 'solverSolved': { const S = solverState(); S.cells = Solver.solved(S.n); return true; }
+    case 'solverSolve': { const S = solverState(), cells = S.cells, res = Solver.check(S.n, cells);
+      if (!res.ok) return true;
+      const mode = S.mode === 'beginner' ? 'beginner' : 'short';
+      S.result = { cells, mode, busy: true };
+      setTimeout(() => { S.result = mode === 'beginner' ? { cells, n: res.state.ep ? 3 : 2, mode, steps: res.state.ep ? Solver.beginner3(cells) : Solver.beginner2(cells), colour: res.state.ep ? '' : (Solver.NAMES[cells[14]] || '') } : { cells, n: res.state.ep ? 3 : 2, mode, moves: res.state.ep ? Solver.solve3(res.state) : Solver.solve2(res.state) }; render(); }, 40);   // lets the screen say "working" before the first-time table is built
+      return true; }
+    case 'solverScr': { const S = solverState(), cat = activeCat(), scr = currentScramble(), n = cat && cat.scrambler === '222' ? 2 : cat && cat.scrambler === '333' ? 3 : 0;
+      if (n && scr){ S.n = n; S.cells = Diagram.facelets(n, scr); }
+      else S.note = { cells: S.cells, text: 'Your current category is not a 2x2 or 3x3, so there is no scramble to copy.' };   // shown until something changes
+      return true; }
+    case 'twoHand': Store.data.settings.twoHand = !Store.data.settings.twoHand; Store.save(); return true;
+    case 'twoHandTurn': Store.data.settings.twoHandTurn = t.dataset.v === 'right' ? 'right' : 'left'; Store.save(); return true;
     case 'settings': ui.screen = 'settings'; ui.autoHint = false; return true;
     case 'showScr': ui.screen = 'scramble'; return true;
     case 'closeOverlay': case 'cancelForm': ui.screen = null; if (act === 'cancelForm' && ui.tutorial){ ui.tutorial = false; ui.tour = 0; } return true;
     case 'theme': Store.data.settings.theme = t.dataset.v; ui.autoHint = t.dataset.v === 'auto'; Store.save(); applyTheme(); return true;
     case 'rematch': Store.data.settings.rematch = !Store.data.settings.rematch; Store.save(); return true;
-    case 'runTests': ui.tests = runSelfTests(); return true;
     case 'diagram': Store.data.settings.diagram = Store.data.settings.diagram === false; Store.save(); return true;
     case 'beeps': Store.data.settings.beeps = Store.data.settings.beeps === false; Store.save(); return true;
     case 'tutAgain': startTutorial(); return true;
@@ -765,10 +1451,13 @@ function catActions(act, t){
     case 'delCat': { const c = cats.find(c => c.id === ui.form.id), n = Store.solvesFor(c.id).length;
       askConfirm({ title: 'Delete this category?', msg: `"${c.name}" and its ${n} solves will be deleted. This cannot be undone.`, label: 'Delete category', run: 'delCat', id: c.id });
       return true; }
-    case 'askReset': askConfirm({ title: 'Clear all data?', msg: 'Every category and solve will be deleted. This cannot be undone.', label: 'Delete everything', run: 'reset' }); return true;
+    case 'askReset': ui.pinEntry = ''; ui.pinError = '';
+      askConfirm({ title: 'Clear all data?', msg: 'Every category and solve will be deleted. This cannot be undone. Use Export / Import first if you want a copy.', label: 'Delete everything', run: 'reset', pin: String(1000 + Math.floor(Math.random() * 9000)) }); return true;
     case 'confirmNo': ui.screen = ui.back; return true;
     case 'confirmYes': {
-      const c = ui.confirm; ui.screen = null;
+      const c = ui.confirm;
+      if (c.pin && ui.pinEntry !== c.pin){ ui.pinError = 'That code does not match. Type the 4 digits shown above.'; ui.pinEntry = ''; return true; }
+      ui.screen = null;
       if (c.run === 'delCat') Store.deleteCategory(c.id);
       if (c.run === 'delSolve'){ Store.data.solves = Store.data.solves.filter(x => x.id !== c.id); Store.save(); }
       if (c.run === 'reset') Store.reset();
@@ -785,8 +1474,11 @@ function catActions(act, t){
 document.addEventListener('input', ev => {
   const gk = ev.target.dataset && ev.target.dataset.gl;
   if (gk){ glines()[gk] = ev.target.checked; Store.save(); render(); return; }   // graph line toggles
-  if (ev.target.dataset && ev.target.dataset.rate){   // developer tool: rematch chance
-    const v = parseFloat(ev.target.value); if (Number.isFinite(v)) rematchRate = Math.min(Math.max(v, 0), 100) / 100;
+  if (ev.target.dataset && ev.target.dataset.pin){ ev.target.value = ev.target.value.replace(/\D/g, '').slice(0, 4); ui.pinEntry = ev.target.value; return; }   // delete-everything code: digits only
+  if (ev.target.dataset && ev.target.dataset.rate){   // Settings: rematch chance in percent (no redraw, so the keyboard stays open)
+    const v = parseFloat(ev.target.value), ok = Number.isFinite(v) && v >= 0 && v <= 100, msg = $('rrmsg');
+    if (ok){ Store.data.settings.rematchPct = v; Store.save(); }
+    if (msg) msg.textContent = ok ? '' : 'Invalid input. Enter a number from 0 to 100.';
     return;
   }
   const f = ev.target.dataset && ev.target.dataset.f;
@@ -833,41 +1525,45 @@ const THEMES = [['auto', 'Auto', '#f2f3fa', '#13172b'], ['light', 'Light', '#f2f
   ['ocean', 'Ocean', '#0b1f2a', '#4cc3ff'], ['forest', 'Forest', '#0f1f17', '#5fd38d'], ['sunset', 'Sunset', '#2a1626', '#ff6f91'],
   ['sand', 'Sand', '#efe8dc', '#3d6b5a'], ['candy', 'Candy', '#fff0f6', '#d6336c'], ['terminal', 'Terminal', '#050805', '#3dff6a'],
   ['contrast', 'High contrast', '#000000', '#ffe600']];
-function settingsView(){
-  const cur = Store.data.settings.theme;
-  return `<div><div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">Settings</h2>
+function menuView(){
+  const item = (act, label, hint) => `<button class="btn alt" data-act="${act}" style="display:block;width:100%;text-align:left;margin-top:10px"><b>${label}</b><br><span class="mute">${hint}</span></button>`;
+  return `<div><div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">Menu</h2>
     <button class="btn alt" data-act="closeOverlay">Close</button></div>
-    <h2 style="margin-top:16px">Theme</h2>
-    <div class="themes">${THEMES.map(([k, n, c1, c2]) => `<button class="btn ${cur === k ? '' : 'alt'}" data-act="theme" data-v="${k}" aria-pressed="${cur === k}"><span class="tdot" style="background:linear-gradient(135deg,${c1} 50%,${c2} 50%)"></span>${n}</button>`).join('')}</div>
-    ${ui.autoHint && cur === 'auto' ? `<p class="mute">Auto follows your device's light or dark setting.</p>` : ''}
-    <h2 style="margin-top:24px">Scramble diagram</h2>
-    <div class="row"><button class="btn ${Store.data.settings.diagram === false ? 'alt' : ''}" data-act="diagram" aria-pressed="${Store.data.settings.diagram !== false}">${Store.data.settings.diagram === false ? 'Off' : 'On'}</button></div>
-    <p class="mute">A small picture of the scrambled puzzle next to your averages. Tap it to enlarge. Shown for cubes, Pyraminx, and Skewb.</p>
-    <h2 style="margin-top:24px">Inspection beeps</h2>
-    <div class="row"><button class="btn ${Store.data.settings.beeps === false ? 'alt' : ''}" data-act="beeps" aria-pressed="${Store.data.settings.beeps !== false}">${Store.data.settings.beeps === false ? 'Off' : 'On'}</button></div>
-    <p class="mute">Low beeps at 7 seconds left (one) and 3 seconds left (three).</p>
-    <h2 style="margin-top:24px">Rematch scrambles</h2>
-    <div class="row"><button class="btn ${Store.data.settings.rematch ? '' : 'alt'}" data-act="rematch" aria-pressed="${!!Store.data.settings.rematch}">${Store.data.settings.rematch ? 'On' : 'Off'}</button></div>
-    <p class="mute">After 100 solves in a category, now and then the app quietly gives you a scramble you have solved before. When the solve ends, it tells you what you got last time.</p>
-    <h2 style="margin-top:24px">Tutorial</h2>
-    <div class="row"><button class="btn alt" data-act="tutAgain">Show the tutorial again</button></div>
-    <h2 style="margin-top:24px">Your data</h2>
-    <div class="row"><button class="btn alt" data-act="dataOpen">Export / Import everything</button></div>
-    <details style="margin-top:24px"><summary>Developer tools (temporary)</summary>${devTools()}</details></div>`;
+    ${item('settings', 'Settings', 'Theme, scramble picture, beeps, rematch')}
+    ${item('solver', 'Cube solver', 'Enter your 2x2 or 3x3 and get a solution')}
+    ${item('dataOpen', 'Your data', 'Export, import, or clear everything')}
+    ${item('tutAgain', 'Tutorial', 'Walk through the app again')}</div>`;
 }
-function devTools(){
-  const results = ui.tests, pass = results ? results.filter(r => r.ok).length : 0;   // the tests are slow (they build the scrambler tables), so they only run when asked
-  return `<p class="mute">Test helpers. Close Settings afterwards to see the changes.</p>
-    <div class="row">
-      <button class="btn" data-act="add5">Add 5 random solves</button>
-      <button class="btn" data-act="add12">Add 12 random solves</button>
-      <button class="btn alt" data-act="add300">Add 300 solves over 30 days</button>
-        <button class="btn alt" data-act="addDnf">Add a DNF</button>
-      <button class="btn danger" data-act="askReset">Clear all data</button></div>
-    <label for="rr" style="font-weight:400">Rematch chance per scramble, in percent (goes back to 2 every time the app opens)</label>
-    <input id="rr" type="number" min="0" max="100" step="0.5" value="${Math.round(rematchRate * 1000) / 10}" data-rate="1">
-    <p>${results ? `Logic tests: <b class="${pass === results.length ? 'ok' : 'no'}">${pass}/${results.length} passing</b>` : '<button class="btn alt" data-act="runTests">Run logic tests</button> <span class="mute">takes a moment</span>'}</p>
-    ${results ? results.filter(r => !r.ok).map(r => `<div class="no">Failed: ${r.name}</div>`).join('') : ''}`;
+function settingsView(){
+  const cur = Store.data.settings.theme, S = Store.data.settings;
+  const group = t => `<div class="mute" style="text-transform:uppercase;letter-spacing:.08em;font-weight:700;margin-top:28px">${t}</div>`;
+  return `<div><div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">Settings</h2>
+    <button class="btn alt" data-act="toMenu">Back</button></div>
+    ${group('Looks')}
+    <h2 style="margin-top:8px">Theme</h2>
+    <div class="themes">${THEMES.map(([k, n, c1, c2]) => `<button class="btn ${cur === k ? '' : 'alt'}" data-act="theme" data-v="${k}" aria-pressed="${cur === k}"><span class="tdot" style="background:linear-gradient(135deg,${c1} 50%,${c2} 50%)"></span>${n}</button>`).join('')}</div>
+    <p class="mute" style="min-height:2.9em">${ui.autoHint && cur === 'auto' ? `Auto follows your device's light or dark setting.` : ''}</p>
+    <h2 style="margin-top:24px">Scramble diagram</h2>
+    <div class="row"><button class="btn ${S.diagram === false ? 'alt' : ''}" data-act="diagram" aria-pressed="${S.diagram !== false}">${S.diagram === false ? 'Off' : 'On'}</button></div>
+    <p class="mute">A small picture of the scrambled puzzle next to your averages. Tap it to enlarge. Shown for cubes, Pyraminx, and Skewb.</p>
+    ${group('Timer')}
+    <h2 style="margin-top:8px">Inspection beeps</h2>
+    <div class="row"><button class="btn ${S.beeps === false ? 'alt' : ''}" data-act="beeps" aria-pressed="${S.beeps !== false}">${S.beeps === false ? 'Off' : 'On'}</button></div>
+    <p class="mute">Low beeps at 7 seconds left (one) and 3 seconds left (three).</p>
+    <h2 style="margin-top:24px">Two-hand timer</h2>
+    <div class="row"><button class="btn ${S.twoHand ? '' : 'alt'}" data-act="twoHand" aria-pressed="${!!S.twoHand}">${S.twoHand ? 'On' : 'Off'}</button></div>
+    <p class="mute">Turns the timer sideways with a big pad on each side. Touch both pads to start inspection, hold both until green and lift to start, and touch both pads to stop. Needs two fingers, so it does not work with a mouse.</p>
+    ${S.twoHand ? `<h2 style="margin-top:16px">Which way you turn the phone</h2>
+    <div class="row"><button class="btn ${S.twoHandTurn === 'right' ? 'alt' : ''}" data-act="twoHandTurn" data-v="left" aria-pressed="${S.twoHandTurn !== 'right'}">Top to the left</button>
+    <button class="btn ${S.twoHandTurn === 'right' ? '' : 'alt'}" data-act="twoHandTurn" data-v="right" aria-pressed="${S.twoHandTurn === 'right'}">Top to the right</button></div>` : ''}
+    ${group('Practice')}
+    <h2 style="margin-top:8px">Rematch scrambles</h2>
+    <div class="row"><button class="btn ${S.rematch ? '' : 'alt'}" data-act="rematch" aria-pressed="${!!S.rematch}">${S.rematch ? 'On' : 'Off'}</button></div>
+    <p class="mute">After 100 solves in a category, now and then the app quietly gives you a scramble you have solved before. When the solve ends, it tells you what you got last time.</p>
+    ${S.rematch ? `<label for="rr" style="font-weight:400">How often, as a percent of new scrambles (0 to 100)</label>
+    <input id="rr" type="number" min="0" max="100" step="0.5" value="${Math.round(rematchRate() * 1000) / 10}" data-rate="1">
+    <div class="err" id="rrmsg" role="alert"></div>` : ''}
+  </div>`;
 }
 
 const netSvg = (cat, scr) => !cat || Store.data.settings.diagram === false ? '' : Diagram.svg(cat.scrambler, scr);
@@ -884,8 +1580,8 @@ function timerView(){
   const scrBlock = scr === '' ? '<p class="mute" style="flex:1;margin:0">No scramble for this category.</p>'
     : Scrambler.isLong(scr) ? '<div style="flex:1"><button class="btn alt" data-act="showScr">Show scramble</button></div>'
     : `<p class="scr">${esc(scr)}</p>`;
-  return `<div class="screen">${topBar(cat)}${Store.canSave === false ? '<p class="hint">This browser is not letting the app save, so your solves will be lost when you close the page. Try Chrome, Edge, or Firefox, and use Export / Import in Settings often.</p>' : ''}
-    <div class="scrwrap"><div class="scrrow"${T.state === 'idle' ? '' : ' style="visibility:hidden"'}>${scrBlock}${cat && cat.scrambler === 'none' ? '' : '<button class="btn alt" data-act="dice" aria-label="New scramble">&#127922;</button>'}</div>${T.state === 'inspecting' ? '<button class="btn alt cancelsolve" data-act="cancelSolve">Cancel</button>' : ''}</div>
+  return `<div class="screen">${topBar(cat)}${storeNotice()}${Store.canSave === false ? '<p class="hint">This browser is not letting the app save, so your solves will be lost when you close the page. Try Chrome, Edge, or Firefox, and use Export / Import in Settings often.</p>' : ''}
+    <div class="scrwrap"><div class="scrrow"${T.state === 'idle' ? '' : ' style="visibility:hidden"'}>${scrBlock}${cat && cat.scrambler === 'none' ? '' : '<button class="btn alt" data-act="dice" aria-label="New scramble">&#127922;</button>'}</div>${T.state !== 'idle' ? `<button class="btn ${T.cancelArm ? 'danger' : 'alt'} cancelsolve" data-act="cancelSolve">${T.cancelArm ? 'Are you sure? Tap again to throw this solve away' : 'Cancel'}</button>` : ''}</div>
     <div class="stage" data-zone="timer">
       <div class="tlabel" id="tlabel">${labelText()}</div>
       <div class="timer ${displayClass()}" role="timer">${displayText()}</div>
@@ -905,15 +1601,72 @@ function timerView(){
 function render(){
   if (ui.tour >= 0) tab = TOUR[ui.tour][0];
   renderMain();
-  $('overlay').hidden = !ui.screen;
-  $('overlay').innerHTML = ui.screen ? overlayView() : '';
+  const ov = $('overlay'), keep = ov.scrollTop, same = ui.shown === ui.screen;   // redrawing the same screen keeps its scroll position
+  ov.hidden = !ui.screen;
+  ov.innerHTML = ui.screen ? overlayView() : '';
+  if (ui.screen && same) ov.scrollTop = keep;
+  ui.shown = ui.screen;
+  renderSide();
   $('tour').innerHTML = ui.tour >= 0 ? tourView() : '';
   placeTour();
+  syncBack();
+}
+/* ===== TWO-HAND TIMER: the timer turned sideways, one big pad on each side. Both pads must be touched to start, arm, and stop. ===== */
+const twoOn = () => !!Store.data.settings.twoHand;
+const sideOn = () => twoOn() && tab === 'timer' && !ui.screen && ui.tour < 0;
+function sideGeometry(){
+  const W = window.innerWidth || 360, H = window.innerHeight || 640, land = W > H;
+  const turn = Store.data.settings.twoHandTurn === 'right' ? 'right' : 'left';
+  const long = land ? W : H, short = land ? H : W, pad = Math.max(120, Math.round(long * 0.2)), centre = long - 2 * pad - 40;
+  const css = land ? 'left:0;top:0;width:' + W + 'px;height:' + H + 'px;'
+    : turn === 'left' ? 'left:' + W + 'px;top:0;width:' + H + 'px;height:' + W + 'px;transform-origin:0 0;transform:rotate(90deg);'
+    : 'left:0;top:' + H + 'px;width:' + H + 'px;height:' + W + 'px;transform-origin:0 0;transform:rotate(-90deg);';
+  return { css, pad, centre, font: Math.max(44, Math.min(100, Math.round(Math.min(centre / 4.6, short * 0.22)))), short };
+}
+function sideCenter(g){
+  const { cat, solves } = activeSolves(), last = solves[solves.length - 1], scr = currentScramble(), idle = T.state === 'idle';
+  const vis = idle ? '' : ' style="visibility:hidden"';
+  const scrBlock = scr === '' ? '<p class="mute" style="flex:1;margin:0">No scramble for this category.</p>'
+    : Scrambler.isLong(scr) ? '<div style="flex:1"><button class="btn alt" data-act="showScr">Show scramble</button></div>'
+    : `<p class="scr" style="flex:1;margin:0">${esc(scr)}</p>`;
+  return `<div class="sidetop"${vis}>
+      <button class="btn alt" data-act="menu" aria-label="Menu"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+      <button class="btn alt pick" data-act="picker" style="flex:1" aria-label="Change category">${cat ? esc(cat.name) : 'No category'} &#9662;</button>
+      <button class="btn alt" data-tab="graphs">Graphs</button><button class="btn alt" data-tab="database">Solves</button></div>
+    <div class="scrrow"${vis}>${scrBlock}${cat && cat.scrambler === 'none' ? '' : '<button class="btn alt" data-act="dice" aria-label="New scramble">&#127922;</button>'}</div>
+    <div>${T.state !== 'idle' ? `<div style="text-align:center"><button class="btn ${T.cancelArm ? 'danger' : 'alt'}" data-act="cancelSolve">${T.cancelArm ? 'Are you sure? Tap again to throw this solve away' : 'Cancel'}</button></div>` : ''}
+      <div class="tlabel" id="tlabel" style="text-align:center">${labelText()}</div>
+      <div class="timer ${displayClass()}" role="timer" style="font-size:${g.font}px">${displayText()}</div>
+      <div class="cue" id="cue" aria-live="polite" style="text-align:center">${cueText()}</div>
+      <p class="mute center" style="min-height:1.4em;margin:0">${T.state !== 'idle' || !last ? '' : last.dnf ? 'Original time: ' + Stats.fmt(last.time + 2000 * last.pen) : T.pb === last.id ? '<span class="pb">Personal best!</span>' : last.pen ? 'Includes a +' + 2 * last.pen + ' second penalty' : ''}</p>
+      ${rematchHtml()}</div>
+    <div style="display:flex;gap:10px;align-items:flex-end${idle ? '' : ';visibility:hidden'}">${diagramHtml(cat, scr)}<div style="flex:1;min-width:0"><div class="pensrow"><button class="btn alt" data-act="pen" ${last && !last.dnf ? '' : 'disabled'}>+2</button>
+      <button class="btn alt" data-act="clearPen" ${last && last.pen ? '' : 'disabled'}>Clear +2</button>
+      <button class="btn alt" data-act="dnfLast" ${last ? '' : 'disabled'}>${last && last.dnf ? 'Revert DNF' : 'Mark DNF'}</button></div>
+      <div style="margin-top:4px">${mainAvgs(solves)}</div></div></div>`;
+}
+function renderSide(){   // the two pads are built once and kept, so a finger resting on one is never lost when the middle redraws
+  const el = $('side'), on = sideOn();
+  el.hidden = !on;
+  $('view').hidden = on; $('tabs').style.display = on ? 'none' : '';
+  if (!on){ if (el.dataset.built){ el.innerHTML = ''; el.dataset.built = ''; TH.down.clear(); TH.swallow = false; } return; }
+  const g = sideGeometry();
+  if (!el.dataset.built){ el.innerHTML = '<div id="rot"><div class="pad" data-pad="l"></div><div class="sidec" id="sidec"></div><div class="pad" data-pad="r"></div></div>'; el.dataset.built = '1'; }
+  $('rot').style.cssText = g.css;
+  el.querySelectorAll('.pad').forEach(p => { p.style.width = g.pad + 'px'; p.textContent = T.state === 'running' ? 'Touch both to stop' : T.state === 'inspecting' ? 'Hold both, then lift' : 'Touch both to start'; });
+  $('sidec').innerHTML = sideCenter(g);
+  markPads();
+}
+const TH = { down: new Map(), swallow: false };   // pointer id -> 'l' or 'r'
+const bothDown = () => { const s = new Set(TH.down.values()); return s.has('l') && s.has('r'); };
+function markPads(){
+  const sides = new Set(TH.down.values());
+  document.querySelectorAll('.pad').forEach(p => p.classList.toggle('down', sides.has(p.dataset.pad)));
 }
 function renderMain(){
   renderTabs();
   const v = $('view');
-  if (tab === 'timer') v.innerHTML = timerView();
+  if (tab === 'timer') v.innerHTML = sideOn() ? '' : timerView();
   else if (tab === 'graphs'){ v.innerHTML = graphsView(); bindGraph(); drawGraph(); }
   else v.innerHTML = dbView();
 }
@@ -1160,6 +1913,7 @@ function solveDetail(){
     <p class="mute">${new Date(s.ts).toLocaleString()}</p>
     <h2>Scramble</h2><p class="scr" style="white-space:pre-line">${s.scramble ? esc(s.scramble) : 'No scramble was given.'}</p>${detailNet(s)}
     <h2>Inspection</h2><p style="margin:0">${s.inspection > 0 ? Stats.fmt(s.inspection) + ' seconds used' : 'None used'}</p>
+    <h2>Timer mode</h2><p style="margin:0">${s.hands === 'two' ? 'Two-hand' : 'One-hand'}</p>
     <h2 style="margin-top:16px">Averages at the time of this solve</h2><table style="max-width:260px">${avgs}</table>
     <div class="row" style="margin-top:16px">
       <button class="btn alt" data-act="solvePen" ${s.dnf ? 'disabled' : ''}>+2</button>
@@ -1171,26 +1925,28 @@ const exportText = () => JSON.stringify({ app: 'cube-timer', version: 1, exporte
 const exportCategoryText = cat => JSON.stringify({ app: 'cube-timer', version: 1, scope: 'category', exportedAt: new Date().toISOString(), categories: [cat], solves: Store.solvesFor(cat.id) });
 function dataView(){
   const cat = activeCat(), one = ui.dataScope === 'category' && !!cat;
-  return `<div><div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">${one ? 'Export and import: ' + esc(cat.name) : 'Export and import everything'}</h2>
-    <button class="btn alt" data-act="closeOverlay">Close</button></div>
+  return `<div><div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">${one ? 'Export and import: ' + esc(cat.name) : 'Your data'}</h2>
+    <button class="btn alt" data-act="${one ? 'closeOverlay' : 'toMenu'}">${one ? 'Close' : 'Back'}</button></div>
     <h2 style="margin-top:16px">Export</h2><p class="mute">${one ? `Copy this text to save the solves in ${esc(cat.name)}.` : 'Copy this text and keep it somewhere safe. It holds all your categories and all of their solves.'}</p>
     <textarea id="exp" readonly rows="5" aria-label="Export text">${esc(one ? exportCategoryText(cat) : exportText())}</textarea>
     <div class="row"><button class="btn" data-act="copyExport">Copy</button></div>
     <h2 style="margin-top:16px">Import</h2><p class="mute">${one ? `Paste an export here to add its solves to ${esc(cat.name)}. Solves already here are skipped, so importing twice is safe.` : 'Paste an export here. Categories and solves already in the app are skipped, so importing twice is safe.'}</p>
     <textarea id="imp" rows="5" placeholder="Paste export text here" aria-label="Import text"></textarea>
     <div class="row"><button class="btn" data-act="doImport">Import</button></div>
-    <p id="dmsg" role="status" class="${ui.msgBad ? 'err' : 'ok'}">${esc(ui.msg || '')}</p></div>`;
+    <p id="dmsg" role="status" class="${ui.msgBad ? 'err' : 'ok'}">${esc(ui.msg || '')}</p>
+    ${one ? '' : `<h2 style="margin-top:24px">Clear all data</h2><p class="mute">Deletes every category and solve. You will be asked to type a code first, so export a copy before you do this.</p>
+    <div class="row"><button class="btn danger" data-act="askReset">Clear all data</button></div>`}</div>`;
 }
 // Adds the solves from an export to one category. Exports that mix several categories are refused here.
 function importIntoCategory(text, cat){
   let d; try { d = JSON.parse(text); } catch (e) { return { err: 'That text is not valid. Paste the whole export.' }; }
   if (!d || !Array.isArray(d.solves)) return { err: 'That does not look like a Cube Timer export.' };
-  if (new Set(d.solves.map(x => x && x.catId)).size > 1) return { err: 'That export holds several categories. Use Export / Import everything in Settings to bring them all in.' };
+  if (new Set(d.solves.map(x => x && x.catId)).size > 1) return { err: 'That export holds several categories. Open the menu and use Your data to bring them all in.' };
   const have = new Set(Store.data.solves.map(x => x.id)); let ns = 0;
   d.solves.forEach(x => {
     if (x && x.id && !have.has(x.id) && Number.isFinite(x.time) && Number.isFinite(x.ts)){
       Store.data.solves.push({ id: String(x.id), catId: cat.id, ts: x.ts, time: x.time, pen: x.pen | 0, dnf: !!x.dnf,
-        scramble: String(x.scramble || ''), scrambler: typeof x.scrambler === 'string' ? x.scrambler : '', inspection: Number.isFinite(x.inspection) ? x.inspection : 0 });
+        scramble: String(x.scramble || ''), scrambler: typeof x.scrambler === 'string' ? x.scrambler : '', inspection: Number.isFinite(x.inspection) ? x.inspection : 0, hands: x.hands === 'two' ? 'two' : 'one' });
       have.add(x.id); ns++;
     }
   });
@@ -1212,7 +1968,7 @@ function importData(text){
   d.solves.forEach(x => {
     if (x && x.id && catIds.has(x.catId) && !solveIds.has(x.id) && Number.isFinite(x.time) && Number.isFinite(x.ts)){
       S.solves.push({ id: String(x.id), catId: x.catId, ts: x.ts, time: x.time, pen: x.pen | 0, dnf: !!x.dnf,
-        scramble: String(x.scramble || ''), scrambler: typeof x.scrambler === 'string' ? x.scrambler : '', inspection: Number.isFinite(x.inspection) ? x.inspection : 0 });
+        scramble: String(x.scramble || ''), scrambler: typeof x.scrambler === 'string' ? x.scrambler : '', inspection: Number.isFinite(x.inspection) ? x.inspection : 0, hands: x.hands === 'two' ? 'two' : 'one' });
       solveIds.add(x.id); ns++;
     }
   });
@@ -1299,6 +2055,8 @@ function paint(){
   if (cue) cue.textContent = cueText();
   const lab = document.getElementById('tlabel');
   if (lab) lab.textContent = labelText();
+  const armed = !!(T.press && T.press.armed);
+  document.querySelectorAll('.pad').forEach(p => p.classList.toggle('armed', armed));
 }
 function tick(){
   if (T.state === 'idle') return;
@@ -1322,16 +2080,16 @@ function startRun(){
     used = performance.now() - T.inspStart;
     if (used > T.inspN + 2000) dnf = true; else if (used > T.inspN) late = 1;   // up to 2s over = +2, beyond = DNF
   } else beginSolve();
-  T.state = 'running'; T.runStart = performance.now(); T.meta = { late, dnf, used: Math.round(used) };
-  cancelAnimationFrame(T.raf); T.raf = requestAnimationFrame(tick); paint();
+  T.state = 'running'; T.runStart = performance.now(); T.meta = { late, dnf, used: Math.round(used), hands: twoOn() ? 'two' : 'one' };
+  cancelAnimationFrame(T.raf); T.raf = requestAnimationFrame(tick); render(); paint();
 }
 function stopRun(){
   const time = Math.round(performance.now() - T.runStart), m = T.meta, cat = activeCat();
-  T.state = 'idle'; cancelAnimationFrame(T.raf); T.pb = null;
+  T.state = 'idle'; cancelAnimationFrame(T.raf); T.pb = null; T.cancelArm = 0; clearTimeout(T.cancelTimer);
   let pb = false;
   if (cat){
     const prev = Store.solvesFor(cat.id).map(Stats.eff).reduce((x, y) => Math.min(x, y), Infinity);
-    const sv = Store.addSolve({ catId: cat.id, time, pen: m.late, dnf: m.dnf, scramble: T.solveScramble, scrambler: cat.scrambler, inspection: m.used });
+    const sv = Store.addSolve({ catId: cat.id, time, pen: m.late, dnf: m.dnf, scramble: T.solveScramble, scrambler: cat.scrambler, inspection: m.used, hands: m.hands });
     pb = !m.dnf && prev < Infinity && Stats.eff(sv) < prev;   // must beat an earlier finished solve
     if (pb) T.pb = sv.id;
     const same = T.solveRematch ? Store.solvesFor(cat.id).filter(x => x.id !== sv.id && x.scramble === T.solveScramble) : [];
@@ -1359,8 +2117,17 @@ function confetti(){
   };
   frame();
 }
-function cancelSolve(){      // back out of an inspection: nothing is saved and the same scramble comes back
-  if (T.state !== 'inspecting') return;
+function cancelPress(){      // Cancel while the timer runs asks "Are you sure?" first (tap again to confirm); during inspection nothing is lost, so it cancels at once
+  if (T.state === 'running' && !T.cancelArm){
+    T.cancelArm = 1; clearTimeout(T.cancelTimer);
+    T.cancelTimer = setTimeout(() => { T.cancelArm = 0; if (T.state === 'running') render(); }, 3500);   // ask again if you wait too long
+    return;
+  }
+  cancelSolve();
+}
+function cancelSolve(){      // back out of an inspection or of a solve that is running: nothing is saved and the same scramble comes back
+  if (T.state !== 'inspecting' && T.state !== 'running') return;
+  T.cancelArm = 0; clearTimeout(T.cancelTimer);
   if (T.press){ clearTimeout(T.press.timer); T.press = null; }
   cancelAnimationFrame(T.raf);
   T.state = 'idle'; scramble = T.solveScramble; rematchSrc = T.solveRematch || null; T.solveRematch = null;
@@ -1385,12 +2152,32 @@ function pressUp(source){
 const canStart = () => !ui.screen && ui.tour < 0 && tab === 'timer';
 document.addEventListener('pointerdown', ev => {
   if (T.state === 'running'){
+    if (twoOn()) return;   // two-hand mode: only both pads stop the timer (see below)
+    if (ev.target.closest && ev.target.closest('[data-act="cancelSolve"]')) return;   // Cancel throws the solve away instead (handled on click)
     stopRun(); T.swallow = 'pointer'; T.swallowClick = true; setTimeout(() => { T.swallowClick = false; }, 500);
     ev.preventDefault(); return;
   }
   if (ev.target.closest('[data-zone="timer"]') && canStart()) pressDown('pointer');
 }, true);
 document.addEventListener('pointerup', () => pressUp('pointer'), true);
+document.addEventListener('pointerdown', ev => {   // two-hand mode: pads
+  const pad = ev.target.closest && ev.target.closest('[data-pad]');
+  if (!pad || !sideOn()) return;
+  ev.preventDefault();
+  TH.down.set(ev.pointerId, pad.dataset.pad); markPads();
+  if (!bothDown()) return;
+  if (T.state === 'running'){ if (performance.now() - T.runStart > 120){ stopRun(); TH.swallow = true; } return; }   // 120 ms: ignores a bounce right after the start
+  if (!TH.swallow && !T.press) pressDown('two');
+}, true);
+const padUp = ev => {
+  if (!TH.down.has(ev.pointerId)) return;
+  TH.down.delete(ev.pointerId); markPads();
+  if (TH.swallow){ if (!TH.down.size) TH.swallow = false; return; }
+  if (T.press && T.press.source === 'two' && !bothDown()) pressUp('two');
+};
+document.addEventListener('pointerup', padUp, true);
+document.addEventListener('pointercancel', padUp, true);
+window.addEventListener('resize', () => { if (sideOn()) renderSide(); });
 document.addEventListener('pointercancel', () => {
   if (T.swallow === 'pointer') T.swallow = null;
   if (T.press){ clearTimeout(T.press.timer); T.press = null; paint(); }
@@ -1407,13 +2194,6 @@ document.addEventListener('keyup', ev => {
   pressUp('key');
 }, true);
 
-function ensureTestCat(){
-  const d = Store.data;
-  let cat = d.categories.find(c => c.id === d.settings.activeCat);
-  if (!cat) cat = Store.addCategory({ name: 'Test 3x3', scrambler: 'none', inspection: 15 });
-  return cat;
-}
-
 document.addEventListener('click', ev => {
   const t = ev.target.closest('[data-tab],[data-act]');
   if (!t) return;
@@ -1422,13 +2202,6 @@ document.addEventListener('click', ev => {
   if (graphActions(act)) return;
   if (catActions(act, t)){ render(); return; }
   { const r = dbActions(act, t); if (r){ if (r !== 'skip') render(); return; } }
-  if (act === 'add300'){ const c = ensureTestCat(); for (let i = 0; i < 300; i++) Store.addSolve({ catId: c.id, time: rand(8000, 16000), scramble: Scrambler.generate(c.scrambler), scrambler: c.scrambler, ts: Date.now() - (300 - i) * 8640000 }); }
-  if (act === 'add5' || act === 'add12'){ const c = ensureTestCat(); for (let i = 0; i < (act === 'add5' ? 5 : 12); i++) Store.addSolve({ catId: c.id, time: rand(8000, 16000), scramble: Scrambler.generate(c.scrambler), scrambler: c.scrambler }); }
-  if (act === 'addDnf'){ const c = ensureTestCat(); Store.addSolve({ catId: c.id, time: rand(8000, 16000), dnf: true }); }
-  if (act === 'addPen'){
-    const c = ensureTestCat(), s = Store.solvesFor(c.id).pop();
-    if (s && !s.dnf){ s.pen++; Store.save(); }
-  }
   if (act === 'pen' || act === 'clearPen' || act === 'dnfLast'){
     T.pb = null;
     const s = activeSolves().solves.pop();   // these buttons only ever touch the most recent solve
@@ -1439,9 +2212,51 @@ document.addEventListener('click', ev => {
       Store.save();
     }
   }
-  if (act === 'cancelSolve') cancelSolve();
+  if (act === 'cancelSolve') cancelPress();
   if (act === 'dice') scramble = null;
   render();
+});
+
+document.addEventListener('focusout', ev => {   // leaving the rematch box with a bad entry quietly fixes it
+  if (!(ev.target.dataset && ev.target.dataset.rate)) return;
+  const v = parseFloat(ev.target.value);
+  if (Number.isFinite(v) && v >= 0 && v <= 100) return;
+  // out of range -> nearest allowed number; empty or not a number -> the last good value
+  if (Number.isFinite(v)) Store.data.settings.rematchPct = v < 0 ? 0 : 100;
+  const pct = Math.round(rematchRate() * 1000) / 10;
+  Store.save(); ev.target.value = pct;
+  const msg = $('rrmsg'); if (msg) msg.textContent = '';
+});
+
+/* ===== Android Back button: closes the open screen (or steps back in the tutorial) instead of leaving the app ===== */
+const BK = { on: false, skip: false };
+const needsGuard = () => !!ui.screen || ui.tour >= 0 || tab !== 'timer' || T.state !== 'idle';
+function syncBack(){   // keeps one extra history entry while something is open, so Back has something to remove
+  try {
+    if (!window.history || !history.pushState || BK.skip) return;
+    const want = needsGuard();
+    if (want && !BK.on){ history.pushState({ cubeGuard: 1 }, ''); BK.on = true; }
+    else if (!want && BK.on){ BK.on = false; BK.skip = true; history.back(); }
+  } catch (e) { BK.on = false; BK.skip = false; }
+}
+function backStep(){   // does what the screen's own Close or Cancel button does; true if something changed
+  if (T.state !== 'idle') return false;                       // never interrupt a solve
+  const s = ui.screen, none = { dataset: {} };
+  if (s === 'confirm') return catActions('confirmNo', none);
+  if (s === 'form') return Store.data.categories.length ? catActions('cancelForm', none) : false;   // the very first category is required
+  if (s === 'ask') return false;
+  if (s === 'player') return catActions('playerClose', none);
+  if (s === 'settings' || s === 'solver' || (s === 'data' && ui.dataScope === 'all')) return catActions('toMenu', none);   // one level up, like the Back button on those screens
+  if (s) return catActions('closeOverlay', none);
+  if (ui.tour >= 0) return ui.tour > 0 ? catActions('tourBack', none) : false;
+  if (tab !== 'timer'){ tab = 'timer'; return true; }   // Graphs or Solves: Back goes to the timer
+  return false;
+}
+if (window.addEventListener) window.addEventListener('popstate', () => {
+  if (BK.skip){ BK.skip = false; syncBack(); return; }
+  if (!BK.on) return;
+  BK.on = false;                                // the user's Back removed our entry
+  if (backStep()) render(); else syncBack();
 });
 
 Store.load();
@@ -1449,9 +2264,8 @@ applyTheme();
 checkFirstRun();
 render();
 </script>
-
 <script>
-// PWA foundation: cache this app so it can reopen offline after its first load.
+// Register the offline cache for the installable app.
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js').catch(error => {
